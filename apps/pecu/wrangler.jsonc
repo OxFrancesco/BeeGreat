@@ -45,7 +45,7 @@
     "POSTHOG_ENABLED": "true",
     "BASE_RPC_URL": "https://base-mainnet.g.alchemy.com/public",
     "ENABLE_MAINNET_EXECUTION": "true",
-    "XCHAT_POLLING_ENABLED": "true",
+    "XCHAT_POLLING_ENABLED": "false",
     "X_WEBHOOK_URL": "https://basedbot.oddofrancesco000.workers.dev/x/webhook",
     "POLL_INTERVAL_MS": "60000",
     "QUOTE_TTL_SECONDS": "600",
