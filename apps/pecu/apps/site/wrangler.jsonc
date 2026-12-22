@@ -1,16 +1,13 @@
 {
   "name": "pecu-app",
   "account_id": "157a8b025a13404b16f11ad7078e53f1",
-  "main": "worker.ts",
+  // The website is offline and shows only "Coming soon".
+  // To relaunch it, restore this file from commit 73df90f7, which serves worker.ts and the built site.
+  "main": "coming-soon.ts",
   "compatibility_date": "2026-09-14",
   "workers_dev": false,
   "preview_urls": false,
   "routes": [{ "pattern": "pecu.app", "custom_domain": true }],
-  "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": true, "html_handling": "none" },
-  "services": [
-    { "binding": "CLI", "service": "aero-cli-site" },
-    { "binding": "EVM", "service": "evm-sdk-site" },
-    { "binding": "STOCKS", "service": "aero-stocks" }
-  ],
-  "build": { "command": "bun run build" }
+  "assets": { "directory": "./coming-soon", "binding": "ASSETS", "run_worker_first": true },
+  "services": [{ "binding": "STOCKS", "service": "aero-stocks" }]
 }
