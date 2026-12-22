@@ -6,6 +6,7 @@ import { addressKey, normalizeAddress, tokenContractAddress, tupleValues } from 
 import type { ClientLookup } from './internal/caches'
 import type { SugarContext } from './internal/context'
 import { clientCall } from './internal/interop'
+import { paginate } from './internal/pagination'
 import { veNftFromTuple, veNftRewardFromTuple } from './models'
 import { approveAddressIfNeeded } from './transactions'
 import {
@@ -121,18 +122,16 @@ export const getVeNftRewards = Effect.fn('Sugar.VeNfts.getVeNftRewards')(functio
   const rawLimit = yield* ctx.read<bigint>(rewardsSugar, abis.sugarRewards, 'MAX_REWARDS')
   const limit = Number(rawLimit)
   if (!Number.isSafeInteger(limit) || limit <= 0) throw new Error('Invalid RewardsSugar page limit')
-  const results: unknown[] = []
-  for (let offset = 0; offset < 10_000; offset += limit) {
-    const page = yield* ctx.read<unknown[]>(
-      rewardsSugar,
-      abis.sugarRewards,
-      'rewards',
-      [BigInt(limit), BigInt(offset), tokenId],
-    )
-    results.push(...page)
-    if (page.length < limit) return results.map(veNftRewardFromTuple)
-  }
-  throw new Error('veNFT reward pagination exceeded 10,000 entries')
+  // Each page covers `limit` pools and lists only the ones that owe this veNFT something, so an
+  // empty page says nothing about the pools after it.
+  const results = yield* paginate(
+    ctx,
+    'rewards',
+    (size, offset) => ctx.readTask<unknown[]>(rewardsSugar, abis.sugarRewards, 'rewards', [BigInt(size), BigInt(offset), tokenId]),
+    undefined,
+    Math.min(limit, ctx.settings.poolPaginationMaxSize),
+  )
+  return results.map(veNftRewardFromTuple)
 })
 
 export const createVeNft = Effect.fn('Sugar.VeNfts.createVeNft')(function* (
@@ -425,6 +424,7 @@ export const incentivizePool = Effect.fn('Sugar.VeNfts.incentivizePool')(functio
   if (token.chainId !== ctx.settings.chainId) {
     throw new Error(`Reward token chain ${token.chainId} does not match client chain ${ctx.settings.chainId}`)
   }
+  if (token.wrappedTokenAddress) throw new Error('Incentives must be ERC-20 tokens; use the wrapped token')
   if (amount <= 0n) throw new Error('Pool incentive amount must be positive')
   const { incentiveVotingReward } = yield* clientCall(() => ctx.client.getPoolRewardContracts(pool))
   if (incentiveVotingReward === ADDRESS_ZERO) {

@@ -76,8 +76,11 @@ export function createSugarFailoverTransport(
   // SAFETY: the wrapper returns fallback()'s configured transport unchanged apart from request pacing and telemetry hooks, so the Transport contract is preserved.
   return ((parameters) => {
     const configured = transport(parameters)
+    // Set when the last answer came from a backup, whose state can lag behind the primary.
+    let failedOver = false
     configured.value?.onResponse(({ method, status, transport: attemptedTransport }) => {
       const endpointIndex = Number(attemptedTransport.config.key.replace('sugar-rpc-', ''))
+      failedOver = endpointIndex > 0
       emitRpcEvent(options.onRpcEvent, {
         attemptCount: endpointIndex + 1,
         failoverUsed: endpointIndex > 0,
@@ -92,7 +95,7 @@ export function createSugarFailoverTransport(
         return await pace(() => request(requestParameters))
       } catch (error) {
         if (
-          rpcUrls.length > 1 &&
+          failedOver &&
           STALE_STATE_REVERT.test(
             error instanceof Error ? error.message : String(error),
           )

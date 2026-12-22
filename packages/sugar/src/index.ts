@@ -136,9 +136,9 @@ export function validateSugarRequest<T>(
   }
   if (
     Predicate.isNumber(output.slippage) &&
-    (output.slippage < 0 || output.slippage > 1)
+    (output.slippage < 0 || output.slippage >= 1)
   ) {
-    throw new Error('slippage must be between 0 and 1')
+    throw new Error('slippage must be at least 0 and less than 1 (0.01 = 1%)')
   }
   if (output.fraction !== undefined) {
     const fraction = Number(output.fraction)

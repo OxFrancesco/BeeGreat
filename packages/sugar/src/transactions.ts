@@ -9,7 +9,6 @@ import {
   applySlippage,
   futureTimestamp,
   nearestTick,
-  normalizeAddress,
   priceToTick,
   sqrtRatioX96FromPrice,
   tokenContractAddress,
@@ -189,7 +188,7 @@ const getPermit2Address = Effect.fn('Sugar.Transactions.getPermit2Address')(func
   return yield* sharedCacheGet(ctx, ctx.readCaches.permit2Address, 'permit2')
 })
 
-const permit2Approvals = Effect.fn('Sugar.Transactions.permit2Approvals')(function* (
+export const permit2Approvals = Effect.fn('Sugar.Transactions.permit2Approvals')(function* (
   ctx: SugarContext,
   token: Token,
   amount: bigint,
@@ -243,7 +242,7 @@ export const quoteBasicDeposit = Effect.fn('Sugar.Transactions.quoteBasicDeposit
   }
   if ((amounts.amountToken0 === undefined) === (amounts.amountToken1 === undefined)) throw new Error('supply exactly one amount')
   const result = yield* ctx.read<unknown>(ctx.settings.routerContractAddress, abis.router, 'quoteAddLiquidity', [
-    normalizeAddress(pool.token0.tokenAddress), normalizeAddress(pool.token1.tokenAddress), pool.isStable, pool.factory,
+    tokenContractAddress(pool.token0), tokenContractAddress(pool.token1), pool.isStable, pool.factory,
     amounts.amountToken0 ?? MAX_UINT128, amounts.amountToken1 ?? MAX_UINT128,
   ])
   const [amountToken0, amountToken1] = tupleValues(result)
@@ -332,7 +331,7 @@ export const deposit = Effect.fn('Sugar.Transactions.deposit')(function* (
   if (!pool.isCl) {
     const data = native0 || native1
       ? ctx.encode(abis.router, 'addLiquidityETH', [
-          native0 ? normalizeAddress(pool.token1.tokenAddress) : normalizeAddress(pool.token0.tokenAddress),
+          native0 ? tokenContractAddress(pool.token1) : tokenContractAddress(pool.token0),
           pool.isStable,
           native0 ? amount1 : amount0,
           applySlippage(native0 ? amount1 : amount0, slippage),
@@ -340,7 +339,7 @@ export const deposit = Effect.fn('Sugar.Transactions.deposit')(function* (
           ctx.signer(), deadline,
         ])
       : ctx.encode(abis.router, 'addLiquidity', [
-          normalizeAddress(pool.token0.tokenAddress), normalizeAddress(pool.token1.tokenAddress), pool.isStable,
+          tokenContractAddress(pool.token0), tokenContractAddress(pool.token1), pool.isStable,
           amount0, amount1, applySlippage(amount0, slippage), applySlippage(amount1, slippage), ctx.signer(), deadline,
         ])
     return [...approvals, ctx.tx(target, data, native0 ? amount0 : native1 ? amount1 : 0n)]
@@ -352,12 +351,16 @@ export const deposit = Effect.fn('Sugar.Transactions.deposit')(function* (
   return [...approvals, ctx.tx(target, data, native0 ? amount0 : native1 ? amount1 : 0n)]
 })
 
+function requireNfpm(pool: LiquidityPool): void {
+  if (!pool.nfpm || pool.nfpm === ADDRESS_ZERO) throw new Error(`pool ${pool.symbol} has no position manager`)
+}
+
 function cleanupCalls(ctx: SugarContext, pool: LiquidityPool, positionId: bigint, unwrapNative: boolean, burn: boolean): Hex[] {
-  if (unwrapNative && addressKey(pool.token0.tokenAddress) !== addressKey(ctx.settings.wrappedNativeTokenAddress) && addressKey(pool.token1.tokenAddress) !== addressKey(ctx.settings.wrappedNativeTokenAddress)) throw new Error('unwrapNative: pool has no native leg')
+  if (unwrapNative && addressKey(tokenContractAddress(pool.token0)) !== addressKey(ctx.settings.wrappedNativeTokenAddress) && addressKey(tokenContractAddress(pool.token1)) !== addressKey(ctx.settings.wrappedNativeTokenAddress)) throw new Error('unwrapNative: pool has no native leg')
   const recipient = unwrapNative ? ADDRESS_ZERO : ctx.signer()
   const calls = [ctx.encode(abis.nfpm, 'collect', [[positionId, recipient, MAX_UINT128, MAX_UINT128]])]
   if (unwrapNative) {
-    const other = addressKey(pool.token0.tokenAddress) === addressKey(ctx.settings.wrappedNativeTokenAddress) ? normalizeAddress(pool.token1.tokenAddress) : normalizeAddress(pool.token0.tokenAddress)
+    const other = addressKey(tokenContractAddress(pool.token0)) === addressKey(ctx.settings.wrappedNativeTokenAddress) ? tokenContractAddress(pool.token1) : tokenContractAddress(pool.token0)
     calls.push(ctx.encode(abis.nfpm, 'unwrapWETH9', [0n, ctx.signer()]), ctx.encode(abis.nfpm, 'sweepToken', [other, 0n, ctx.signer()]))
   }
   if (burn) calls.push(ctx.encode(abis.nfpm, 'burn', [positionId]))
@@ -383,13 +386,14 @@ export const withdraw = Effect.fn('Sugar.Transactions.withdraw')(function* (
     const native1 = unwrapNative && addressKey(tokenContractAddress(pool.token1)) === addressKey(ctx.settings.wrappedNativeTokenAddress)
     const data = native0 || native1
       ? ctx.encode(abis.router, 'removeLiquidityETH', [
-          native0 ? normalizeAddress(pool.token1.tokenAddress) : normalizeAddress(pool.token0.tokenAddress), pool.isStable, withdrawal.liquidity,
+          native0 ? tokenContractAddress(pool.token1) : tokenContractAddress(pool.token0), pool.isStable, withdrawal.liquidity,
           native0 ? amount1Min : amount0Min, native0 ? amount0Min : amount1Min, ctx.signer(), deadline,
         ])
-      : ctx.encode(abis.router, 'removeLiquidity', [normalizeAddress(pool.token0.tokenAddress), normalizeAddress(pool.token1.tokenAddress), pool.isStable, withdrawal.liquidity, amount0Min, amount1Min, ctx.signer(), deadline])
+      : ctx.encode(abis.router, 'removeLiquidity', [tokenContractAddress(pool.token0), tokenContractAddress(pool.token1), pool.isStable, withdrawal.liquidity, amount0Min, amount1Min, ctx.signer(), deadline])
     const main = ctx.tx(ctx.settings.routerContractAddress, data)
     return [approval, main].filter((tx): tx is UnsignedTransaction => tx !== undefined)
   }
+  requireNfpm(pool)
   if (withdrawal.positionId === undefined) throw new Error('CL Withdrawal requires positionId')
   if ((withdrawal.burn || unwrapNative) && !collect) throw new Error('burn / unwrapNative require collect=true')
   const decrease = ctx.encode(abis.nfpm, 'decreaseLiquidity', [[withdrawal.positionId, withdrawal.liquidity, amount0Min, amount1Min, deadline]])
@@ -423,6 +427,7 @@ export const stake = Effect.fn('Sugar.Transactions.stake')(function* (
   if (!pool.gaugeAlive) throw new Error(`gauge for ${pool.symbol} is not active`)
   const gaugeAbi = pool.isCl ? abis.gaugeCl : abis.gaugeBasic
   if (pool.isCl) {
+    requireNfpm(pool)
     if (position.staked > 0n) throw new Error(`CL position #${position.id} is already staked`)
     if (position.liquidity === 0n) throw new Error(`CL position #${position.id} has no liquidity to stake`)
     return [ctx.tx(pool.nfpm, ctx.encode(abis.nfpm, 'approve', [pool.gauge, position.id])), ctx.tx(pool.gauge, ctx.encode(gaugeAbi, 'deposit', [position.id]))]
@@ -476,6 +481,7 @@ export const claimFees = Effect.fn('Sugar.Transactions.claimFees')(function* (
     if (position.isAlm) throw new Error('ALM-managed position; not supported')
     const pool = position.pool
     if (!pool.isCl) return [ctx.tx(pool.lp, ctx.encode(abis.poolBasic, 'claimFees'))]
+    requireNfpm(pool)
     if (position.staked > 0n) throw new Error('position is staked; unstake first to claim fees')
     if (burn && position.liquidity > 0n) throw new Error('burn requires liquidity == 0; drain via withdraw first')
     return [ctx.tx(pool.nfpm, ctx.encode(abis.nfpm, 'multicall', [cleanupCalls(ctx, pool, position.id, unwrapNative, burn)]))]

@@ -6,7 +6,7 @@ import type { Address } from 'viem'
 import { abis } from './abis'
 import { addressKey, chunk, tokenContractAddress } from './helpers'
 import type { SugarContext } from './internal/context'
-import { nativeToken, preparePrices, tokenFromTuple } from './models'
+import { hasWrappedNative, nativeToken, preparePrices, tokenFromTuple } from './models'
 import { ADDRESS_ZERO, type Token } from './types'
 
 export function getPriceRequestTokens(tokens: Token[]): Token[] {
@@ -29,7 +29,7 @@ export const getPrices = Effect.fn('Sugar.Prices.getPrices')(function* (
     stable = raw.map((item) => tokenFromTuple(item, ctx.settings)).find((token) => addressKey(token.tokenAddress) === addressKey(ctx.settings.stableTokenAddress))
   }
   if (!stable) throw new Error('Stable pricing anchor is unavailable')
-  const requestTokens = ctx.client.getPriceRequestTokens([...tokens, nativeToken(ctx.settings), stable])
+  const requestTokens = ctx.client.getPriceRequestTokens([...tokens, ...(hasWrappedNative(ctx.settings) ? [nativeToken(ctx.settings)] : []), stable])
   const rateMap = new Map<string, bigint>()
   const now = Date.now()
   const staleTokens = requestTokens.filter((token) => {

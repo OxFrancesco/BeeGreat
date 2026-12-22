@@ -15,7 +15,7 @@ import type {
 export type ReadArgs = readonly unknown[] | undefined
 
 /** A Sugar pool located by catalog offset, with its verified raw tuple. */
-export type ResolvedPoolLocator = { offset: number; rawPool: unknown }
+export type ResolvedPoolLocator = { offset: number | undefined; rawPool: unknown }
 
 /**
  * Shared per-client state and RPC primitives handed to the domain modules

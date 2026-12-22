@@ -201,7 +201,8 @@ export class Superswap {
       : undefined
     const commands = originPlan ? concatHex([originPlan.commands, swapData.destinationPlanner.commands]) : swapData.destinationPlanner.commands
     const inputs = [...(originPlan?.inputs ?? []), ...swapData.destinationPlanner.inputs]
-    const approval = await fromClient.setTokenAllowance(quote.fromToken, fromClient.settings.swapperContractAddress, quote.amountIn)
+    // The router takes ERC-20 tokens through Permit2. A native input travels as value.
+    const approvals = quote.fromToken.wrappedTokenAddress ? [] : await fromClient.getSwapApprovals(quote.fromToken, quote.amountIn)
     const totalFee = bridgeFee + xchainFee
     const messageValue = quote.fromToken.wrappedTokenAddress ? quote.amountIn + totalFee : totalFee
     const main: UnsignedTransaction = {
@@ -210,7 +211,7 @@ export class Superswap {
       data: encodeFunctionData({ abi: abis.swapper, functionName: 'execute', args: [commands, inputs] }),
       value: messageValue,
     }
-    return makeResult([approval, main].filter((tx): tx is UnsignedTransaction => tx !== undefined), swapData.needsRelay ? swapData : undefined)
+    return makeResult([...approvals, main], swapData.needsRelay ? swapData : undefined)
   }
 
   async relay(result: SuperswapResult, commitmentDispatchTx: Hex): Promise<void> {

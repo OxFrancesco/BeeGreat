@@ -180,7 +180,7 @@ export const getQuote = Effect.fn('Sugar.Quotes.getQuote')(function* (
   const fromPrice = prices.find((price) => addressKey(price.token.tokenAddress) === addressKey(fromToken.tokenAddress))?.price
   const toPrice = prices.find((price) => addressKey(price.token.tokenAddress) === addressKey(toToken.tokenAddress))?.price
   const ceiling = fromPrice && toPrice ? 2 * tokenToNumber(fromToken, amount) * fromPrice / toPrice : undefined
-  const valid = quotes.filter((quote) => (!filter || filter(quote))
+  const valid = quotes.filter((quote) => quote.amountOut > 0n && (!filter || filter(quote))
     && (ceiling === undefined || !Number.isFinite(ceiling) || tokenToNumber(toToken, quote.amountOut) < ceiling))
   const best = valid.reduce<Quote | undefined>(
     (current, quote) => !current || quote.amountOut > current.amountOut ? quote : current,

@@ -271,8 +271,10 @@ describe('native veNFT management', () => {
           if (request.functionName === 've') return votingEscrow
           if (request.functionName === 'token') return governanceToken
           if (request.functionName === 'dist') return distributor
+          if (request.functionName === 'count') return 120n
           if (request.functionName === 'MAX_REWARDS') return 50n
-          if (request.functionName === 'rewards') return rawRewards
+          // Pages cover pools, so the first page is empty when the voted pool comes later.
+          if (request.functionName === 'rewards') return request.args?.[1] === 50n ? rawRewards : []
           throw new Error(`Unexpected read: ${request.functionName}`)
         },
       }),

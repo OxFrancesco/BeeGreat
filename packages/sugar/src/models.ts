@@ -4,11 +4,24 @@
 import * as Predicate from 'effect/Predicate'
 import type { Address } from 'viem'
 import { addressKey, createAmount, normalizeAddress, poolSymbol, tokenContractAddress, tupleValues } from './helpers'
-import { ADDRESS_ZERO, type Amount, type ChainSettings, type DepositQuote, type LiquidityPool, type LiquidityPoolEpoch, type LiquidityPoolForSwap, type Position, type Price, type Token, type VeNft, type VeNftReward, type VeNftState, type Withdrawal } from './types'
+import { KNOWN_TOKENS } from './known-tokens'
+import { ADDRESS_ZERO, MAX_ABS_TICK, type Amount, type ChainSettings, type DepositQuote, type LiquidityPool, type LiquidityPoolEpoch, type LiquidityPoolForSwap, type Position, type Price, type Token, type VeNft, type VeNftReward, type VeNftState, type Withdrawal } from './types'
 
 // SAFETY: Sugar contract tuples encode numeric fields as bigint, number, or decimal string; BigInt applies the same coercion the previous boundary relied on.
 const asBigint = <T>(value: T): bigint => Predicate.isBigInt(value) ? value : BigInt(value as string | number)
 const asNumber = <T>(value: T): number => Predicate.isNumber(value) ? value : Number(value)
+
+/**
+ * Tokens this package vets itself: connectors, the stable token and the built-in list. The voter
+ * whitelist behind Sugar's `listed` flag was emptied when the protocol became Aero (October 2026),
+ * so these count as listed too.
+ */
+function isVettedToken(address: string, settings: ChainSettings): boolean {
+  const key = addressKey(address)
+  return addressKey(settings.stableTokenAddress) === key
+    || settings.connectorTokenAddresses.some((token) => addressKey(token) === key)
+    || Object.values<Token>(KNOWN_TOKENS[settings.chainId]).some((token) => !token.wrappedTokenAddress && addressKey(token.tokenAddress) === key)
+}
 
 export function tokenFromTuple<T>(raw: T, settings: ChainSettings): Token {
   const [address, symbol, decimals, , listed, emerging] = tupleValues(raw)
@@ -18,7 +31,7 @@ export function tokenFromTuple<T>(raw: T, settings: ChainSettings): Token {
     tokenAddress: normalizeAddress(String(address)),
     symbol: String(symbol),
     decimals: asNumber(decimals),
-    listed: Boolean(listed),
+    listed: Boolean(listed) || isVettedToken(String(address), settings),
     emerging: Boolean(emerging),
   }
 }
@@ -36,9 +49,18 @@ export function nativeToken(settings: ChainSettings): Token {
   }
 }
 
+export function hasWrappedNative(settings: ChainSettings): boolean {
+  return settings.wrappedNativeTokenAddress !== ADDRESS_ZERO
+}
+
 export function prepareTokens(raw: unknown[], settings: ChainSettings, listedOnly = false): Token[] {
-  const tokens = raw.map((item) => tokenFromTuple(item, settings))
-  return [nativeToken(settings), ...(listedOnly ? tokens.filter((token) => token.listed) : tokens)]
+  // Sugar repeats a token once per page, and Celo's currency is itself an ERC-20 without a wrapped contract.
+  const unique = new Map<string, Token>()
+  for (const token of raw.map((item) => tokenFromTuple(item, settings))) {
+    if (!unique.has(addressKey(token.tokenAddress))) unique.set(addressKey(token.tokenAddress), token)
+  }
+  const tokens = [...unique.values()]
+  return [...(hasWrappedNative(settings) ? [nativeToken(settings)] : []), ...(listedOnly ? tokens.filter((token) => token.listed) : tokens)]
 }
 
 export function preparePrices(tokens: Token[], rates: bigint[], settings: ChainSettings): Price[] {
@@ -49,7 +71,8 @@ export function preparePrices(tokens: Token[], rates: bigint[], settings: ChainS
     const shift = settings.nativeTokenDecimals - token.decimals
     normalized.set(token.tokenAddress, shift === 0 ? rate : shift > 0 ? rate / 10n ** BigInt(shift) : rate * 10n ** BigInt(-shift))
   })
-  const nativeRate = normalized.get(settings.nativeTokenSymbol) ?? 0n
+  // Rates are in ETH. Where the native currency is not ETH there is nothing to convert.
+  const nativeRate = hasWrappedNative(settings) ? normalized.get(settings.nativeTokenSymbol) ?? 0n : 10n ** BigInt(settings.nativeTokenDecimals)
   const stable = tokens.find((token) => addressKey(token.tokenAddress) === addressKey(settings.stableTokenAddress))
   if (!stable) throw new Error(`Stable token ${settings.stableTokenAddress} is missing from the price request`)
   const stableRate = normalized.get(stable.tokenAddress) ?? 0n
@@ -280,6 +303,7 @@ export function validateDepositQuote(quote: DepositQuote): DepositQuote {
   if (quote.pool.isCl) {
     if (quote.tickLower === undefined || quote.tickUpper === undefined) throw new Error('CL DepositQuote requires tickLower and tickUpper')
     if (quote.tickLower >= quote.tickUpper) throw new Error('tickLower must be < tickUpper')
+    if (Math.abs(quote.tickLower) > MAX_ABS_TICK || Math.abs(quote.tickUpper) > MAX_ABS_TICK) throw new Error(`tick bounds must be between -${MAX_ABS_TICK} and ${MAX_ABS_TICK}`)
     if (quote.tickLower % quote.pool.type !== 0 || quote.tickUpper % quote.pool.type !== 0) throw new Error(`tick bounds must be multiples of tick spacing (${quote.pool.type})`)
   } else if (quote.tickLower !== undefined || quote.tickUpper !== undefined || quote.sqrtPriceX96 !== 0n) {
     throw new Error('basic DepositQuote must not set tick / sqrtPriceX96 fields')

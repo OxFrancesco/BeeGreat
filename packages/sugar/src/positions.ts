@@ -122,7 +122,8 @@ export const getPositions = Effect.fn('Sugar.Positions.getPositions')(function* 
     ),
     unstakedConcentrated(ctx, owner, clNfpms(rawPools)),
   ], { concurrency: 'unbounded' })
-  return yield* hydratePositions(ctx, dedupePositions([...raw, ...unstaked]), rawPools)
+  const positions = dedupePositions([...raw, ...unstaked])
+  return positions.length === 0 ? [] : yield* hydratePositions(ctx, positions, rawPools)
 })
 
 export const getPositionsByPool = Effect.fn('Sugar.Positions.getPositionsByPool')(function* (
@@ -134,6 +135,11 @@ export const getPositionsByPool = Effect.fn('Sugar.Positions.getPositionsByPool'
   const normalizedPool = normalizeAddress(poolAddress)
   const resolved = yield* resolvePoolLocator(ctx, normalizedPool)
   if (!resolved) return []
+  if (resolved.offset === undefined) {
+    // Without a catalog offset, only a full scan is certain to find everything.
+    const all = yield* getPositions(ctx, owner)
+    return all.filter((position) => addressKey(position.pool.lp) === addressKey(normalizedPool))
+  }
 
   // Sugar's offset is the pool index. Once the pool catalog is cached, a
   // known basic-pool position is one bounded read instead of a global scan.
@@ -146,8 +152,12 @@ export const getPositionsByPool = Effect.fn('Sugar.Positions.getPositionsByPool'
   // That read covers staked CL entries only; an unstaked CL NFT in this pool
   // still needs the NFPM scan (pool tuple index 4 is the type, 29 the NFPM).
   const poolValues = tupleValues(resolved.rawPool)
-  const unstaked = Number(poolValues[4]) > 0
-    ? yield* unstakedConcentrated(ctx, owner, [normalizeAddress(String(poolValues[29]))])
+  // The scan runs over the owner's NFTs on every NFPM, so its length needs all their balances.
+  const nfpm = normalizeAddress(String(poolValues[29]))
+  const holdsNft = Number(poolValues[4]) > 0 && nfpm !== ADDRESS_ZERO
+    && (yield* ctx.read<bigint>(nfpm, abis.nfpm, 'balanceOf', [owner])) > 0n
+  const unstaked = holdsNft
+    ? yield* unstakedConcentrated(ctx, owner, clNfpms(yield* clientCall(() => ctx.client.getRawPools(false))))
     : []
   const matches = dedupePositions([...raw, ...unstaked]).filter((position) =>
     addressKey(String(tupleValues(position)[1])) === addressKey(normalizedPool),

@@ -108,7 +108,7 @@ export function createAmount(
 }
 
 export function applySlippage(amount: bigint, slippage: number): bigint {
-  if (!Number.isFinite(slippage) || slippage < 0 || slippage > 1) throw new Error('slippage must be between 0 and 1')
+  if (!Number.isFinite(slippage) || slippage < 0 || slippage >= 1) throw new Error('slippage must be at least 0 and less than 1 (0.01 = 1%)')
   const millionths = BigInt(Math.round((1 - slippage) * 1_000_000_000))
   const product = amount * millionths
   return (product + 999_999_999n) / 1_000_000_000n
@@ -135,9 +135,8 @@ export function nearestTick(tick: number, spacing: number): number {
   const fraction = scaled - floor
   const nearest = fraction === 0.5 ? (floor % 2 === 0 ? floor : floor + 1) : Math.round(scaled)
   const rounded = nearest * spacing
-  if (rounded < -MAX_ABS_TICK) return rounded + spacing
-  if (rounded > MAX_ABS_TICK) return rounded - spacing
-  return rounded
+  const most = Math.trunc(MAX_ABS_TICK / spacing) * spacing
+  return Math.max(-most, Math.min(most, rounded))
 }
 
 export function sqrtRatioX96FromPrice(price: number, decimals0: number, decimals1: number): bigint {

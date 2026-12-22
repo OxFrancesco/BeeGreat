@@ -405,6 +405,11 @@ export class SugarClient {
     return runSugar(transactionsApi.revokePermit2Allowance(this.ctx, token))
   }
 
+  /** The Permit2 approvals the router needs before it can spend an ERC-20 token. */
+  getSwapApprovals(token: Token, amount: bigint): Promise<UnsignedTransaction[]> {
+    return runSugar(transactionsApi.permit2Approvals(this.ctx, token, amount))
+  }
+
   bridge(fromToken: Token, amount: bigint, domain: number): Promise<UnsignedTransaction[]> {
     return runSugar(transactionsApi.bridge(this.ctx, fromToken, amount, domain))
   }

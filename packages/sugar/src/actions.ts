@@ -6,7 +6,7 @@ import { stockMarket, stockTrade, rebalanceIndex } from './stocks/trading'
 import * as Effect from 'effect/Effect'
 import { SugarClient } from './client'
 import type { SugarAction, SugarParameters } from './contracts'
-import { applySlippage, normalizeAddress, parseTokenUnits, poolTypeLabel, toSugarJson, tokenToNumber } from './helpers'
+import { applySlippage, normalizeAddress, parseTokenUnits, poolTypeLabel, tokenContractAddress, toSugarJson, tokenToNumber } from './helpers'
 import { clientCall, runSugar } from './internal/interop'
 import { withdrawalFromPosition } from './models'
 import { validateSugarRequest } from './index'
@@ -256,7 +256,7 @@ const executePools = Effect.fn('SugarActions.pools')(function* (client: SugarCli
   const token1 = stringValue(p, 'token1') ? yield* requireToken(client, stringValue(p, 'token1'), 'token') : undefined
   const wanted = [token0, token1]
     .filter((token): token is Token => token !== undefined)
-    .map((token) => token.tokenAddress.toLowerCase())
+    .map((token) => tokenContractAddress(token).toLowerCase())
   const matches = (type: number, addresses: string[]) =>
     wanted.every((address) => addresses.map((item) => item.toLowerCase()).includes(address))
       && poolTypeMatches(type, stringValue(p, 'pool_type'))

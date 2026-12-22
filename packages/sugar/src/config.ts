@@ -228,7 +228,7 @@ export function getChainSettings(
   const env = options.env ?? globalThis.process?.env ?? {}
   const address = (field: string, value: string): Address => normalizeAddress(envValue(env, field, chainId, value))
   const optionalAddress = (field: string, value: string | undefined): Address | undefined =>
-    value ? address(field, value) : undefined
+    envValue(env, field, chainId, value ?? '') ? address(field, value ?? '') : undefined
   const settings: ChainSettings = {
     chainId,
     chainName: raw.chainName,

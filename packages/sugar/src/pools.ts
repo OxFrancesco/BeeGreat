@@ -156,9 +156,10 @@ export const lookupPoolLocator = Effect.fn('Sugar.Pools.lookupPoolLocator')(func
   if (offset < 0) return undefined
   const verifiedPool = yield* rawPoolAtOffset(ctx, offset)
   if (!verifiedPool || !rawPoolMatches(verifiedPool, poolAddress)) {
-    throw new Error(
-      `Sugar pool ${poolAddress} could not be verified at its discovered offset`,
-    )
+    // A scan page can hold fewer pools than it covers, so an index in the flattened list is not
+    // always the catalog offset. The pool itself was still found.
+    const unverified: ResolvedPoolLocator = { offset: undefined, rawPool: rawPools[offset] }
+    return unverified
   }
   if (ctx.poolLocatorStore) {
     const store = ctx.poolLocatorStore

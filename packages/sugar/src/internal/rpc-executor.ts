@@ -41,7 +41,8 @@ class RpcDeadlineFailure extends Data.TaggedError('RpcDeadlineFailure')<{
   readonly operation: string
 }> {}
 
-const HTTP_RETRY_STATUSES = new Set([403, 408, 413, 429, 500, 502, 503, 504])
+// 413 is absent: sending an oversized request again can't help, and quotes fall back to smaller calls.
+const HTTP_RETRY_STATUSES = new Set([403, 408, 429, 500, 502, 503, 504])
 const RPC_RETRY_CODES = new Set([-1, -32_603, -32_005, -32_002])
 const TRANSPORT_ERROR_NAMES = new Set([
   'ChainDisconnectedError',
@@ -128,6 +129,7 @@ function classifyRpcError(cause: unknown): RpcClassification {
     const name = errorName(error)
     if (status === 429 || code === -32_005) return { code: 'RPC_RATE_LIMITED', retryable: true }
     if (name === 'TimeoutError' || name === 'AbortError') return { code: 'RPC_TIMEOUT', retryable: true }
+    if (status === 413) return { code: 'RPC_UNAVAILABLE', retryable: false }
     if ((status !== undefined && HTTP_RETRY_STATUSES.has(status)) || (code !== undefined && RPC_RETRY_CODES.has(code))) {
       return { code: 'RPC_UNAVAILABLE', retryable: true }
     }
