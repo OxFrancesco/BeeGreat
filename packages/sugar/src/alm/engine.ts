@@ -5,11 +5,11 @@ import { SugarClient } from '../client'
 import { addressKey, applySlippage, futureTimestamp, normalizeAddress, tickToPrice, tokenToNumber, parseTokenUnits } from '../helpers'
 import { withdrawalFromPosition } from '../models'
 import { createFileJournalStore } from '../execution-journal'
-import { createExecutionPlan, sendPlan, type PlanJournalStore, type PlanSigner, type PlanStep } from '../send'
+import { createExecutionPlan, sendPlan, terminalScalar, type PlanJournalStore, type PlanSigner, type PlanStep } from '../send'
 import { ADDRESS_ZERO, type LiquidityPool, type Position, type Token, type UnsignedTransaction } from '../types'
 import { averageTick, checkTwapGate, pushTickSample, readPoolTick, readTwapTick, type TickHistory } from './chain'
 import { strategySettingsFor, type AlmConfig, type AlmPositionConfig } from './config'
-import { compoundNotification, errorNotification, noopNotifier, rebalanceNotification, type AlmNotifier } from './notify'
+import { compoundNotification, errorNotification, failureText, hideUrls, noopNotifier, rebalanceNotification, type AlmNotifier } from './notify'
 import { planRangeSwap, token0ValueShare } from './rebalance'
 import { assertSafeAlmSupported, wrapWithRole } from './roles'
 import { reconcileAlmCycle } from './recovery'
@@ -103,7 +103,9 @@ export class AlmEngine {
     this.publicClient = options.publicClient
       ?? new SugarClient(options.config.chain, { rpcUrl: options.rpcUrl }).publicClient
     this.notifier = options.notifier ?? noopNotifier()
-    this.log = options.log ?? console.log
+    const write = options.log ?? console.log
+    // Token symbols and RPC errors come from outside, so every line is cleaned here.
+    this.log = (line) => write(terminalScalar(hideUrls(line)))
     this.now = options.now ?? Date.now
     this.state = loadAlmState(options.statePath)
   }
@@ -140,7 +142,7 @@ export class AlmEngine {
       }
       await this.runUnlockedPass()
     } catch (cause) {
-      this.log(`ALM pass blocked: ${cause instanceof Error ? cause.message : String(cause)}`)
+      this.log(`ALM pass blocked: ${failureText(cause)}`)
     } finally {
       release?.()
     }
@@ -152,7 +154,7 @@ export class AlmEngine {
         await this.runPositionPass(runtime)
         runtime.lastErrorMessage = undefined
       } catch (cause) {
-        const message = cause instanceof Error ? cause.message : String(cause)
+        const message = failureText(cause)
         this.log(`[${runtime.config.pool}] pass failed: ${message}`)
         if (runtime.lastErrorMessage !== message) {
           runtime.lastErrorMessage = message
@@ -189,7 +191,7 @@ export class AlmEngine {
 
     if (decision.action === 'hold') {
       runtime.lastReportedIntent = undefined
-      await this.maybeCompound(runtime, spot.tick)
+      await this.maybeCompound(runtime)
       return
     }
 
@@ -334,14 +336,19 @@ export class AlmEngine {
     return cycle
   }
 
-  private async guardedTick(runtime: PositionRuntime): Promise<number> {
+  /** Read the tick again and say whether it is close enough to its average. */
+  private async checkTick(runtime: PositionRuntime) {
     const config = runtime.config
     const tick = (await readPoolTick(this.publicClient, config.pool)).tick
     const now = this.now()
     pushTickSample(runtime.history, tick, now, config.twapSeconds * 2_000)
     const twap = await readTwapTick(this.publicClient, config.pool, config.twapSeconds)
       ?? averageTick(runtime.history, config.twapSeconds * 1_000, now, this.options.config.pollSeconds * 2_000)
-    const gate = checkTwapGate(tick, twap, config.maxTwapDeviationTicks)
+    return { tick, gate: checkTwapGate(tick, twap, config.maxTwapDeviationTicks) }
+  }
+
+  private async guardedTick(runtime: PositionRuntime): Promise<number> {
+    const { tick, gate } = await this.checkTick(runtime)
     if (!gate.allowed) throw new Error(gate.reason)
     return tick
   }
@@ -547,7 +554,7 @@ export class AlmEngine {
 
   // --- compounding ---
 
-  private async maybeCompound(runtime: PositionRuntime, tick: number): Promise<void> {
+  private async maybeCompound(runtime: PositionRuntime): Promise<void> {
     const config = runtime.config
     if (!config.compound) return
     // The keeper role does not include increaseLiquidity (its tokenId cannot
@@ -564,7 +571,12 @@ export class AlmEngine {
     const lastCompoundAt = this.positionState(runtime)?.lastCompoundAt
     const now = this.now()
     if (lastCompoundAt !== undefined && now - lastCompoundAt < COMPOUND_MIN_INTERVAL_MS) return
-    tick = await this.guardedTick(runtime)
+    // A price that can't be trusted yet isn't a failure. The other positions still get their turn.
+    const { gate } = await this.checkTick(runtime)
+    if (!gate.allowed) {
+      this.log(`[${position.pool.symbol}] compound wanted but ${gate.reason}`)
+      return
+    }
 
     if (!this.executing) {
       const intent = `compound:${position.emissionsEarned}`
@@ -577,13 +589,13 @@ export class AlmEngine {
 
     this.log(`[${position.pool.symbol}] compounding ${earnedDecimal.toFixed(4)} ${emissionsToken.symbol}`)
     this.beginCycle(runtime, 'compound', position, position)
-    const hashes = await this.executeCompound(runtime, tick)
+    const hashes = await this.executeCompound(runtime)
     this.updateCycle(runtime, { status: { kind: 'complete' } })
     runtime.snapshot = undefined
     await this.notifier(compoundNotification({ dryRun: false, poolSymbol: position.pool.symbol, amountDecimal: earnedDecimal, symbol: emissionsToken.symbol, hashes }))
   }
 
-  private async executeCompound(runtime: PositionRuntime, tick: number): Promise<string[]> {
+  private async executeCompound(runtime: PositionRuntime): Promise<string[]> {
     const config = runtime.config
     const hashes: string[] = []
     let client = this.newClient()
@@ -605,7 +617,7 @@ export class AlmEngine {
     if (claimedTotal <= 0n) throw new Error('no emissions arrived after claiming')
 
     // Phase 2: swap the claimed emissions into the pool legs by value share.
-    tick = await this.guardedTick(runtime)
+    const tick = await this.guardedTick(runtime)
     const share0 = token0ValueShare(tick, position.tickLower, position.tickUpper)
     const toLeg0 = claimedTotal * BigInt(Math.floor(share0 * 1_000_000_000)) / 1_000_000_000n
     const toLeg1 = claimedTotal - toLeg0

@@ -107,10 +107,6 @@ function alignDown(tick: number, spacing: number): number {
   return Math.floor(tick / spacing) * spacing
 }
 
-function alignUp(tick: number, spacing: number): number {
-  return Math.ceil(tick / spacing) * spacing
-}
-
 function clampInterval(lower: number, upper: number, spacing: number) {
   const maxTick = alignDown(MAX_ABS_TICK, spacing)
   const minTick = -maxTick
@@ -166,7 +162,8 @@ function decideLazy(state: RangeState, settings: StrategySettings, follow: 'both
   const width = settings.widthTicks
   if (tick < tickLower) {
     if (follow === 'up') return { action: 'hold', reason: 'lazy-ascending ignores downward breaches' }
-    const lower = alignUp(tick, tickSpacing)
+    // Strictly above the tick: a range that starts on it contains it and needs both tokens.
+    const lower = alignDown(tick, tickSpacing) + tickSpacing
     const next = clampInterval(lower, lower + width, tickSpacing)
     if (next.tickLower === tickLower && next.tickUpper === tickUpper) return { action: 'hold', reason: 'interval already adjacent to the tick' }
     return { action: 'rebalance', ...next, reason: `${describeBreach(state, 0)}; syncing down to the interval just above the tick` }

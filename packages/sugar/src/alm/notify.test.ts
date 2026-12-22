@@ -1,5 +1,14 @@
 import { expect, test } from 'bun:test'
-import { runNotification } from './notify'
+import { errorNotification, failureText, rebalanceNotification, runNotification } from './notify'
+
+test('messages hide RPC addresses and neutralize text from token contracts', () => {
+  const failure = new Error('HTTP request failed.\n\nURL: https://rpc.example/v2/SECRET\nRequest body: {}')
+  expect(failureText(failure)).toBe('HTTP request failed. URL: [rpc] Request body: {}')
+  const html = errorNotification({ poolSymbol: 'A\u001b[2J</code>', phase: 'pass', message: 'at https://rpc.example/v2/SECRET' })
+  expect(html).not.toContain('SECRET')
+  expect(html).toContain('<code>A\\u001b[2J&lt;/code&gt;</code>')
+  expect(rebalanceNotification({ dryRun: true, poolSymbol: 'https://scam.example', chainName: 'Base', strategy: 'original', reason: 'r', oldRange: 'a', newRange: 'b' })).toContain('<code>[rpc]</code>')
+})
 
 test('notification drains pipe-sized stderr and retains a bounded diagnostic', async () => {
   const result = await runNotification([process.execPath, '-e', "process.stderr.write('x'.repeat(1024*1024));process.exitCode=1"])

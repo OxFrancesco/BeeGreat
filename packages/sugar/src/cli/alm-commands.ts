@@ -28,13 +28,13 @@ import { checkRebalanceGate, loadAlmState, managedPositionId, positionStateKey }
 import { ALM_STRATEGIES } from '../alm/strategy'
 import { SugarClient } from '../client'
 import { normalizeAddress, tokenToNumber } from '../helpers'
-import { localMnemonicSigner, type PlanSigner } from '../send'
+import { localMnemonicSigner, terminalScalar, type PlanSigner } from '../send'
 import { ADDRESS_ZERO } from '../types'
 import { getActiveWallet, loadLocalWallet, openSecret, promptLine } from '../wallet'
 import { almRecoverCommand, almResolveCommand } from './alm-recovery-commands'
 import * as flags from './flags'
 import { optionalValue } from './flags'
-import { fromPromise } from './run-action'
+import { withoutUrls } from './alm-errors'
 
 /**
  * `aero serve` — the self-hosted ALM daemon — plus the `aero alm` helpers
@@ -55,7 +55,7 @@ const resolveLocalSigner = Effect.fn('AeroCli.resolveLocalSigner')(function* () 
     throw new Error('--execute needs the local encrypted wallet (aero wallet create / restore); WalletConnect cannot sign unattended')
   }
   const passphrase = process.env.SUGAR_WALLET_PASSPHRASE
-    ?? (yield* fromPromise(() => promptLine('Wallet passphrase: ', true)))
+    ?? (yield* withoutUrls(() => promptLine('Wallet passphrase: ', true)))
   return localMnemonicSigner(openSecret(local.sealed, passphrase))
 })
 
@@ -100,11 +100,11 @@ const serve = Command.make('serve', {
   })
   yield* Console.log([
     `aero serve — self-hosted ALM (${config.execute ? 'EXECUTE mode: will sign and broadcast' : 'dry-run: printing and notifying only'})`,
-    `  chain ${almConfig.chain} | ${safe ? `Safe ${safe.address} via Roles ${safe.rolesModifier} (role "${safe.roleKey}", keeper ${signer?.address ?? 'n/a in dry-run'})` : `wallet ${wallet}`} | ${almConfig.positions.length} position(s) | poll every ${pollSeconds}s`,
+    `  chain ${almConfig.chain} | ${safe ? `Safe ${safe.address} via Roles ${safe.rolesModifier} (role "${terminalScalar(safe.roleKey)}", keeper ${signer?.address ?? 'n/a in dry-run'})` : `wallet ${wallet}`} | ${almConfig.positions.length} position(s) | poll every ${pollSeconds}s`,
     ...almConfig.positions.map((position) => `  - ${position.pool} (${position.strategy ?? 'original'})`),
     config.execute ? '' : '  Pass --execute once the dry-run output looks right.',
   ].filter(Boolean).join('\n'))
-  const pass = fromPromise(() => engine.runPass())
+  const pass = withoutUrls(() => engine.runPass())
   if (config.once) {
     yield* pass
     return
@@ -136,7 +136,7 @@ const init = Command.make('init', {
   const client = new SugarClient(config.chain, { account: normalizeAddress(wallet) })
   const selectedId = optionalValue(config.positionId)
   if (selectedId !== undefined && !/^[1-9]\d*$/.test(selectedId)) throw new Error('position-id must be a positive NFT id')
-  const positions = (yield* fromPromise(() => client.getPositions())).filter(
+  const positions = (yield* withoutUrls(() => client.getPositions())).filter(
     (position) => position.pool.isCl && !position.isAlm && (position.liquidity > 0n || position.staked > 0n)
       && (selectedId === undefined || position.id === BigInt(selectedId)),
   )
@@ -155,7 +155,7 @@ const init = Command.make('init', {
   saveAlmConfigFile(file, path)
   yield* Console.log([
     `Wrote ${path} with ${positions.length} position(s):`,
-    ...positions.map((position) => `  - ${position.pool.symbol} ${position.pool.lp} [${position.tickLower}, ${position.tickUpper})`),
+    ...positions.map((position) => `  - ${terminalScalar(position.pool.symbol)} ${position.pool.lp} [${position.tickLower}, ${position.tickUpper})`),
     '',
     'Defaults mirror the Mellow ALM production parameters; edit the file to tune',
     'strategy, widthTicks, cooldownMinutes, maxRebalancesPerDay, telegram, ...',
@@ -193,7 +193,7 @@ const safeSetup = Command.make('safe-setup', {
   const tokens = new Set<Address>()
   const nfpms = new Set<Address>()
   for (const entry of almConfig.positions) {
-    const pool = yield* fromPromise(() => client.getPoolByAddress(entry.pool))
+    const pool = yield* withoutUrls(() => client.getPoolByAddress(entry.pool))
     if (!pool) throw new Error(`pool ${entry.pool} not found in the catalog`)
     if (!pool.isCl) throw new Error(`pool ${pool.symbol} is not a CL pool; Safe mode manages CL positions only`)
     nfpms.add(pool.nfpm)
@@ -205,14 +205,14 @@ const safeSetup = Command.make('safe-setup', {
   if (nfpms.size !== 1) throw new Error(`expected one NFPM across pools, found ${nfpms.size}`)
   const [nfpm] = [...nfpms]
   const swapper = client.settings.swapperContractAddress
-  const permit2 = yield* fromPromise(async () =>
+  const permit2 = yield* withoutUrls(async () =>
     // SAFETY: the swapper ABI pins PERMIT2() to a single address return value.
     await client.publicClient.readContract({ address: swapper, abi: abis.swapper, functionName: 'PERMIT2' }) as Address)
 
   const rolesModifier = predictRolesModifierAddress(safe, saltNonce)
-  const deployed = yield* fromPromise(async () =>
+  const deployed = yield* withoutUrls(async () =>
     (await client.publicClient.getCode({ address: rolesModifier }) ?? '0x') !== '0x')
-  const enabled = deployed && (yield* fromPromise(async () =>
+  const enabled = deployed && (yield* withoutUrls(async () =>
     // SAFETY: the Safe ABI pins isModuleEnabled to a single bool return value.
     await client.publicClient.readContract({ address: safe, abi: safeAbi, functionName: 'isModuleEnabled', args: [rolesModifier] }) as boolean))
 
@@ -296,7 +296,7 @@ const status = Command.make('status', {
   for (const entry of almConfig.positions) {
     const positionState = state[positionStateKey(almConfig.chain, entry.pool, wallet)] ?? state[positionStateKey(almConfig.chain, entry.pool)]
     const selectedId = managedPositionId(positionState, entry.positionId)
-    const [spot, position] = yield* fromPromise(() => Promise.all([
+    const [spot, position] = yield* withoutUrls(() => Promise.all([
       readPoolTick(client.publicClient, entry.pool),
       selectedId === undefined ? client.getPositionByPool(entry.pool) : client.getPositionById(selectedId, client.account, entry.pool),
     ]))

@@ -41,6 +41,8 @@ export type AlmPositionState = {
   managedPositionId?: string
   /** Epoch ms of each rebalance in the last 24h (newest last). */
   rebalances: readonly number[]
+  /** Kept apart from `rebalances`, because a cooldown can be longer than a day. */
+  lastRebalanceAt?: number
   lastCompoundAt?: number
   cycle?: AlmCycle
 }
@@ -58,6 +60,7 @@ const AlmStateSchema = Schema.Record(Schema.String, Schema.Struct({
   configuredPositionId: Schema.optional(quantity),
   managedPositionId: Schema.optional(quantity),
   rebalances: Schema.Array(timestamp),
+  lastRebalanceAt: Schema.optionalKey(timestamp),
   lastCompoundAt: Schema.optionalKey(timestamp),
   cycle: Schema.optionalKey(AlmCycleSchema),
 }))
@@ -127,7 +130,8 @@ export function checkRebalanceGate(
   if (recent.length >= maxRebalancesPerDay) {
     return { allowed: false, reason: `daily cap reached (${recent.length}/${maxRebalancesPerDay} rebalances in the last 24h)` }
   }
-  const last = recent.length > 0 ? Math.max(...recent) : undefined
+  const attempts = [...(state?.rebalances ?? []), ...(state?.lastRebalanceAt === undefined ? [] : [state.lastRebalanceAt])]
+  const last = attempts.length > 0 ? Math.max(...attempts) : undefined
   if (last !== undefined && now - last < cooldownMinutes * 60_000) {
     const remaining = Math.ceil((cooldownMinutes * 60_000 - (now - last)) / 60_000)
     return { allowed: false, reason: `cooldown active (${remaining} min remaining of ${cooldownMinutes})` }
@@ -138,7 +142,7 @@ export function checkRebalanceGate(
 export function recordRebalance(state: AlmState, key: string, now: number) {
   const entry = state[key] ?? { rebalances: [] }
   const rebalances = [...entry.rebalances.filter((at) => now - at < DAY_MS), now]
-  return { ...state, [key]: { ...entry, rebalances } }
+  return { ...state, [key]: { ...entry, rebalances, lastRebalanceAt: now } }
 }
 
 export function recordCompound(state: AlmState, key: string, now: number) {

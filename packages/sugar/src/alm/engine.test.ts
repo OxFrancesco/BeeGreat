@@ -110,6 +110,37 @@ describe('ALM execution safety', () => {
     }
   })
 
+  test('a blocked compound is logged and does not stop the remaining positions', async () => {
+    const f = fixture()
+    f.setStaked()
+    f.setTick(0, 1_000)
+    const [first] = f.options.config.positions
+    const other: Address = '0x6000000000000000000000000000000000000006'
+    const config = { ...f.options.config, positions: [first, { ...first, pool: other }] }
+    await new AlmEngine({ ...f.options, config }).runPass()
+    expect(f.logs).toHaveLength(2)
+    expect(f.logs.every((line) => line.startsWith('[A/B] compound wanted but spot tick 0 deviates 1000 ticks'))).toBe(true)
+    expect(f.poolRead.mock.calls.map(([pool]) => pool)).toEqual([poolAddress, other])
+    expect(f.sends()).toBe(0)
+  })
+
+  test('logs and notifications never carry RPC addresses or raw control characters', async () => {
+    const f = fixture()
+    const secret = 'https://rpc.example/v2/SECRET'
+    f.read.mockRejectedValue(new Error(`HTTP request failed.\n\nURL: ${secret}`))
+    const notes: string[] = []
+    await new AlmEngine({ ...f.options, notifier: async (html) => { notes.push(html) } }).runPass()
+    expect(f.logs).toEqual([`[${poolAddress}] pass failed: HTTP request failed. URL: [rpc]`])
+    expect(notes).toHaveLength(1)
+    expect(notes[0]).not.toContain('SECRET')
+    const g = fixture()
+    const original = await g.client.getPositionByPool(poolAddress)
+    if (!original) throw new Error('Missing test position')
+    g.poolRead.mockResolvedValue({ ...original, pool: { ...original.pool, symbol: 'A\u001b[2J\nB' } })
+    await new AlmEngine({ ...g.options, signer: undefined }).runPass()
+    expect(g.logs[0]).toStartWith('[A\\u001b[2J\\u000aB] DRY-RUN would rebalance')
+  })
+
   test('journals a submitted withdrawal and never restarts it after a receipt timeout', async () => {
     const f = fixture()
     f.wait.mockRejectedValue(new Error('timeout'))

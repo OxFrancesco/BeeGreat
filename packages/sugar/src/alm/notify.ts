@@ -1,3 +1,5 @@
+import { terminalScalar } from '../send'
+
 /**
  * Optional Telegram notifications through the local `buddytg` CLI
  * (`buddytg notify` sends a push via the user's own bot). Notification
@@ -5,8 +7,19 @@
  * fail the rebalance loop.
  */
 
+/** Hide RPC addresses, which can carry API keys. */
+export function hideUrls(text: string): string {
+  return text.replace(/\S*https?:\/\/\S*/gi, '[rpc]')
+}
+
+/** A failure as one line that is safe to log or send. */
+export function failureText(cause: unknown): string {
+  return hideUrls((cause instanceof Error ? cause.message : String(cause)).replace(/\s*\n\s*/g, ' ').trim())
+}
+
+/** Escape a value for Telegram HTML, without RPC addresses or control characters. */
 export function escapeHtml(value: string): string {
-  return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+  return terminalScalar(hideUrls(value)).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
 }
 
 export type AlmNotifier = (html: string) => Promise<void>

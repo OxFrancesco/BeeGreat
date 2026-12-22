@@ -105,7 +105,16 @@ describe('lazy strategies', () => {
   test('lazy-descending ignores upward breaches and follows downward ones', () => {
     const lazy = settings({ strategy: 'lazy-descending' })
     expect(decideRange(state({ tick: 5_000 }), lazy)).toMatchObject({ action: 'hold', reason: 'lazy-descending ignores upward breaches' })
-    expect(decideRange(state({ tick: -5_000 }), lazy)).toMatchObject({ action: 'rebalance', tickLower: -5_000, tickUpper: -1_000 })
+    expect(decideRange(state({ tick: -5_000 }), lazy)).toMatchObject({ action: 'rebalance', tickLower: -4_900, tickUpper: -900 })
+  })
+
+  test('a downward sync always starts above the tick, so it needs token0 only', () => {
+    for (let tick = -5_250; tick <= -2_001; tick++) {
+      const decision = decideRange(state({ tick }), settings({ strategy: 'lazy-syncing' }))
+      if (decision.action !== 'rebalance') continue
+      expect(decision.tickLower).toBeGreaterThan(tick)
+      expect(decision.tickLower - tick).toBeLessThanOrEqual(100)
+    }
   })
 })
 

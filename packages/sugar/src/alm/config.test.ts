@@ -1,5 +1,8 @@
 import { describe, expect, test } from 'bun:test'
-import { ALM_DEFAULTS, parseAlmConfig, strategySettingsFor, type AlmPositionConfig } from './config'
+import { chmodSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { ALM_DEFAULTS, loadAlmConfig, parseAlmConfig, saveAlmConfigFile, strategySettingsFor, type AlmPositionConfig } from './config'
 import { checkRebalanceGate, loadAlmState, positionStateKey, recordCompound, recordRebalance } from './state'
 
 const POOL = '0x1000000000000000000000000000000000000001'
@@ -42,6 +45,26 @@ describe('parseAlmConfig', () => {
     expect(() => parseAlmConfig({ version: 1, positions: [{ pool: POOL, maxRebalancesPerDay: 0 }] })).toThrow('maxRebalancesPerDay')
     expect(() => parseAlmConfig({ version: 1, positions: [{ pool: POOL, strategy: 'yolo' }] })).toThrow()
     expect(() => parseAlmConfig({ version: 1, positions: [{ pool: 'not-an-address' }] })).toThrow('Invalid address')
+    expect(() => parseAlmConfig({ version: 1, chain: 1, positions: [{ pool: POOL }] })).toThrow('chain 1 is not supported')
+    for (const pollSeconds of [0, 0.5, -30]) expect(() => parseAlmConfig({ version: 1, pollSeconds, positions: [{ pool: POOL }] })).toThrow('pollSeconds')
+    expect(() => parseAlmConfig({ version: 1, positions: [{ pool: POOL, minCompoundEmissionsDecimal: -1 }] })).toThrow('minCompoundEmissionsDecimal')
+  })
+
+  test('saves the config privately, even over a file others could read', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'aero-alm-config-'))
+    try {
+      const path = join(directory, 'nested', 'alm.json')
+      const file = { version: 1 as const, positions: [{ pool: POOL }] }
+      saveAlmConfigFile(file, path)
+      expect(statSync(join(directory, 'nested')).mode & 0o777).toBe(0o700)
+      writeFileSync(path, '{}')
+      chmodSync(path, 0o644)
+      saveAlmConfigFile(file, path)
+      expect(statSync(path).mode & 0o777).toBe(0o600)
+      expect(loadAlmConfig(path).positions).toHaveLength(1)
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+    }
   })
 })
 
@@ -54,6 +77,13 @@ describe('strategySettingsFor', () => {
     expect(strategySettingsFor(position(), 100, 5_000).widthTicks).toBe(5_000)
     expect(strategySettingsFor(position(), 100).widthTicks).toBe(4_000)
     expect(strategySettingsFor(position(), 200).widthTicks).toBe(6_000)
+  })
+
+  test('expand keeps its base width after it has widened the position', () => {
+    const expand = position({ strategy: 'expand' })
+    expect(strategySettingsFor(expand, 100, 7_200)).toEqual(strategySettingsFor(expand, 100, 4_000))
+    expect(strategySettingsFor(expand, 100, 7_200)).toMatchObject({ widthTicks: 4_000, maxWidthTicks: 8_000 })
+    expect(strategySettingsFor(position({ strategy: 'expand', widthTicks: 2_000 }), 100, 7_200).widthTicks).toBe(2_000)
   })
 
   test('defaults the strategy to original', () => {
@@ -85,6 +115,14 @@ describe('rebalance gate', () => {
   test('rebalances older than 24h fall out of the cap window', () => {
     const rebalances = [30, 28, 26, 25].map((hours) => NOW - hours * 3_600_000)
     expect(checkRebalanceGate({ rebalances }, NOW, 0, 4)).toEqual({ allowed: true })
+  })
+
+  test('honours a cooldown longer than a day', () => {
+    const key = positionStateKey(8453, POOL)
+    const state = recordRebalance({}, key, NOW - 30 * 3_600_000)
+    expect(checkRebalanceGate(state[key], NOW, 48 * 60, 4)).toEqual({ allowed: false, reason: 'cooldown active (1080 min remaining of 2880)' })
+    expect(checkRebalanceGate(state[key], NOW, 24 * 60, 4)).toEqual({ allowed: true })
+    expect(checkRebalanceGate({ rebalances: [], lastRebalanceAt: NOW - 30 * 3_600_000 }, NOW, 48 * 60, 4).allowed).toBe(false)
   })
 
   test('recordRebalance prunes old entries and recordCompound stamps the position', () => {

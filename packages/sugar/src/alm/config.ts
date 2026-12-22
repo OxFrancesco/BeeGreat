@@ -1,7 +1,8 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import * as Schema from 'effect/Schema'
 import type { Address } from 'viem'
+import { isSupportedChainId } from '../config'
 import { normalizeAddress } from '../helpers'
 import type { SugarJson } from '../types'
 import { walletDir } from '../wallet'
@@ -149,16 +150,21 @@ export function parseAlmConfig(raw: SugarJson): AlmConfig {
     if (position.maxRebalancesPerDay < 1) throw new Error(`maxRebalancesPerDay for ${position.pool} must be >= 1`)
     if (position.twapSeconds < 1) throw new Error(`twapSeconds for ${position.pool} must be >= 1`)
     if (position.maxTwapDeviationTicks < 1) throw new Error(`maxTwapDeviationTicks for ${position.pool} must be >= 1`)
+    if (position.minCompoundEmissionsDecimal < 0) throw new Error(`minCompoundEmissionsDecimal for ${position.pool} must be >= 0`)
   }
   if (positions.length === 0) throw new Error('ALM config has no positions; run: aero alm init')
+  const chain = file.chain ?? 8453
+  if (!isSupportedChainId(chain)) throw new Error(`chain ${chain} is not supported`)
+  const pollSeconds = file.pollSeconds ?? ALM_DEFAULTS.pollSeconds
+  if (pollSeconds < 1) throw new Error('pollSeconds must be >= 1')
   const safe = file.safe === undefined ? undefined : {
     address: normalizeAddress(file.safe.address),
     rolesModifier: normalizeAddress(file.safe.rolesModifier),
     roleKey: file.safe.roleKey ?? DEFAULT_ROLE_KEY,
   }
   const config: AlmConfig = {
-    chain: file.chain ?? 8453,
-    pollSeconds: file.pollSeconds ?? ALM_DEFAULTS.pollSeconds,
+    chain,
+    pollSeconds,
     telegram: file.telegram ?? false,
     positions,
   }
@@ -182,13 +188,17 @@ export function loadAlmConfig(path = almConfigPath()): AlmConfig {
 }
 
 export function saveAlmConfigFile(file: AlmConfigFile, path = almConfigPath()): void {
-  mkdirSync(join(path, '..'), { recursive: true })
-  writeFileSync(path, `${JSON.stringify(file, null, 2)}\n`, { mode: 0o600 })
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+  // A new file replaces the old one, which may have been readable by others.
+  const temporary = `${path}.${crypto.randomUUID()}.tmp`
+  writeFileSync(temporary, `${JSON.stringify(file, null, 2)}\n`, { mode: 0o600, flag: 'wx' })
+  renameSync(temporary, path)
 }
 
 /**
  * Fill the per-pool strategy settings, falling back to the position's current
  * on-chain width and then to the Mellow defaults for the pool's tick spacing.
+ * `expand` skips the on-chain width: its own widening would become the new base.
  */
 export function strategySettingsFor(
   position: AlmPositionConfig,
@@ -196,7 +206,8 @@ export function strategySettingsFor(
   currentWidthTicks?: number,
 ): StrategySettings {
   const defaults = defaultStrategySettings(tickSpacing, position.strategy ?? 'original')
-  const widthTicks = position.widthTicks ?? currentWidthTicks ?? defaults.widthTicks
+  const fallbackWidth = position.strategy === 'expand' ? undefined : currentWidthTicks
+  const widthTicks = position.widthTicks ?? fallbackWidth ?? defaults.widthTicks
   return {
     strategy: position.strategy ?? 'original',
     widthTicks,
