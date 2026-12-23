@@ -171,7 +171,9 @@ export function fetchLlama(chainId: number, fresh = false): Promise<LlamaSnapsho
   if (!fresh && cached && cached.expiresAt > Date.now()) return cached.promise
   const promise = loadLlama(chainId)
   llamaCache.set(chainId, { expiresAt: Date.now() + 5 * 60_000, promise })
-  promise.catch(() => llamaCache.delete(chainId))
+  promise.catch(() => {
+    if (llamaCache.get(chainId)?.promise === promise) llamaCache.delete(chainId)
+  })
   return promise
 }
 

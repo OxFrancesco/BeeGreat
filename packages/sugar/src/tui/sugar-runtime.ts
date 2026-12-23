@@ -29,16 +29,20 @@ const envPinned = (prefix: string) => Object.keys(process.env).some((name) => na
 
 /**
  * The default concurrency of 5 exists to survive public-RPC rate limits.
- * A user who pinned their own endpoint (SUGAR_RPC_URI*) has real headroom,
- * so the paginated scans fan out harder and warming runs in parallel.
+ * A user who pinned their own endpoint for this chain (SUGAR_RPC_URI_<chain>,
+ * or SUGAR_RPC_URI for all) has real headroom, so the paginated scans fan out
+ * harder and warming runs in parallel.
  */
-const hasCustomRpc = envPinned('SUGAR_RPC_URI')
+const hasCustomRpc = (chain: number) => Boolean(process.env[`SUGAR_RPC_URI_${chain}`] ?? process.env.SUGAR_RPC_URI)
 
-const tunedSettings: Partial<ChainSettings> = {}
-if (!envPinned('SUGAR_QUOTE_MAX_PATHS')) tunedSettings.quoteMaxPaths = 128
-if (!envPinned('SUGAR_QUOTE_BATCH_SIZE')) tunedSettings.quoteBatchSize = 32
-if (!envPinned('SUGAR_PRICING_CACHE_TIMEOUT_SECONDS')) tunedSettings.pricingCacheTimeoutSeconds = 30
-if (hasCustomRpc && !envPinned('SUGAR_THREADING_MAX_WORKERS')) tunedSettings.requestConcurrency = 16
+export function tunedSettings(chain: number): Partial<ChainSettings> {
+  const settings: Partial<ChainSettings> = {}
+  if (!envPinned('SUGAR_QUOTE_MAX_PATHS')) settings.quoteMaxPaths = 128
+  if (!envPinned('SUGAR_QUOTE_BATCH_SIZE')) settings.quoteBatchSize = 32
+  if (!envPinned('SUGAR_PRICING_CACHE_TIMEOUT_SECONDS')) settings.pricingCacheTimeoutSeconds = 30
+  if (hasCustomRpc(chain) && !envPinned('SUGAR_THREADING_MAX_WORKERS')) settings.requestConcurrency = 16
+  return settings
+}
 
 /**
  * Session-wide RPC activity counter feeding the loading spinners, so a long
@@ -64,8 +68,11 @@ export function subscribeTuiRpcActivity(listener: () => void): () => void {
 
 export const tuiExecution: SugarExecutionOptions = {
   cacheStore,
-  settings: tunedSettings,
   onRpcEvent: recordRpcEvent,
+}
+
+function execute(action: SugarAction, parameters: SugarParameters): Promise<SugarJson> {
+  return executeSugarAction(action, parameters, { ...tuiExecution, settings: tunedSettings(Number(parameters.chain)) })
 }
 
 /**
@@ -99,8 +106,11 @@ function prefetchKey(action: SugarAction, parameters: SugarParameters): string {
 /** Start (and register) a live fetch; successes also refresh the disk snapshot. */
 function fetchTuiAction(key: string, action: SugarAction, parameters: SugarParameters, fresh = false): Promise<SugarJson> {
   const promise = fresh
-    ? Promise.resolve(cacheStore.invalidate?.()).then(() => executeSugarAction(action, parameters, tuiExecution))
-    : executeSugarAction(action, parameters, tuiExecution)
+    ? Promise.resolve(cacheStore.invalidate?.()).then(() => execute(action, parameters))
+    : execute(action, parameters)
+  for (const [oldKey, old] of prefetched) {
+    if (old.status.kind === 'ready' && old.status.expiresAt <= Date.now()) prefetched.delete(oldKey)
+  }
   const entry: PrefetchEntry = { promise, status: { kind: 'pending' } }
   prefetched.set(key, entry)
   promise
@@ -125,7 +135,7 @@ export function prefetchTuiAction(action: SugarAction, parameters: SugarParamete
 
 /** Run a read through the prefetch layer; `fresh` bypasses and refills it. */
 export function runTuiAction(action: SugarAction, parameters: SugarParameters, options: { fresh?: boolean } = {}): Promise<SugarJson> {
-  if (action === 'quote' || isSugarTxAction(action)) return executeSugarAction(action, parameters, tuiExecution)
+  if (action === 'quote' || isSugarTxAction(action)) return execute(action, parameters)
   const key = prefetchKey(action, parameters)
   const entry = prefetched.get(key)
   if (reusable(entry, options.fresh)) return entry.promise
@@ -190,7 +200,7 @@ export async function clearTuiPrefetch(): Promise<void> {
  * instantly (symbols and decimals barely move); the live scan refreshes it
  * in the background and wins once it has landed.
  */
-setTokenCatalogClientFactory((chainId) => new SugarClient(chainId, { cacheStore, settings: tunedSettings, onRpcEvent: recordRpcEvent }))
+setTokenCatalogClientFactory((chainId) => new SugarClient(chainId, { cacheStore, settings: tunedSettings(chainId), onRpcEvent: recordRpcEvent }))
 
 const freshCatalogChains = new Set<number>()
 
@@ -215,7 +225,7 @@ export function tuiTokenCatalog(chainId: number): Promise<Token[]> {
 /** Fire-and-forget: pre-populate caches and the slowest scans at TUI start. */
 export function warmChain(chain: number, wallet?: string): void {
   const warm = async () => {
-    const client = new SugarClient(chain, { cacheStore, settings: tunedSettings, onRpcEvent: recordRpcEvent })
+    const client = new SugarClient(chain, { cacheStore, settings: tunedSettings(chain), onRpcEvent: recordRpcEvent })
     await client.getAllTokens()
     void tuiTokenCatalog(chain).catch(() => undefined)
     const warmPrices = async () => {
@@ -225,7 +235,7 @@ export function warmChain(chain: number, wallet?: string): void {
       ])).filter((token): token is Token => token !== undefined)
       if (anchors.length > 0) await client.getPrices(anchors)
     }
-    if (hasCustomRpc) {
+    if (hasCustomRpc(chain)) {
       // A pinned endpoint tolerates the fan-out; scans share the cache store.
       await Promise.all([
         client.getPoolsForSwaps().then(warmPrices),
@@ -242,8 +252,8 @@ export function warmChain(chain: number, wallet?: string): void {
     prefetchTuiAction('pools', { chain, ...POOLS_BROWSE_PARAMETERS })
     prefetchTuiAction('epochs_latest', { chain })
     if (wallet) prefetchTuiAction('positions', { chain, wallet })
+    // Dune is left out: its SQL runs cost the user credits, so only opening Analytics starts them.
     if (chain === 8453 || chain === 10) {
-      void import('./analytics/dune').then(({ fetchDune }) => fetchDune(chain)).catch(() => undefined)
       void import('./analytics/llama').then(({ fetchLlama }) => fetchLlama(chain)).catch(() => undefined)
     }
   }

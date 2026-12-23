@@ -150,6 +150,21 @@ describe('buildOnchainAnalytics', () => {
   })
 })
 
+test('a pool with few votes cannot lead, a lock dilutes its own income, and a fallback price values emissions', () => {
+  const dust = pool({ lp: '0x1111111111111111111111111111111111111111', symbol: 'dust', token0: weth, token1: usdc })
+  const real = pool({ lp: '0x2222222222222222222222222222222222222222', symbol: 'real', token0: weth, token1: usdc })
+  const settled = (of: LiquidityPool, votes: bigint, fees: number): LiquidityPoolEpoch => ({
+    ts: 1_700_000_000, lp: of.lp, pool: of, votes: votes * 10n ** 18n, emissions: 1_000n * 10n ** 18n,
+    incentives: [], fees: [], totalFees: fees, totalIncentives: 0, epochDate: '2023-11-14T00:00:00.000Z',
+  })
+  const report = buildOnchainAnalytics([dust, real], [settled(dust, 9_999n, 5_000), settled(real, 10_000n, 1_000)], 0.5)
+  expect(report.rpvLeaders.map((entry) => entry.symbol)).toEqual(['real'])
+  expect(report.rpvLeaders[0]?.rpv).toBeCloseTo(1_000, 6)
+  // $10,000 at $0.50 is 20,000 votes next to the pool's 10,000: two thirds of the income.
+  expect(report.threeDoors.voteWeeklyUsd).toBeCloseTo(1_000 * 20_000 / 30_000, 6)
+  expect(report.settled.emissionsUsd).toBeCloseTo(1_000, 6)
+})
+
 describe('isSaneTurnover', () => {
   test('rejects dust TVL and absurd fee-implied volume', () => {
     expect(isSaneTurnover(80_000_000, 400_000_000)).toBe(true)

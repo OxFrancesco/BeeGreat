@@ -2,6 +2,8 @@ import type { LiquidityPool, LiquidityPoolEpoch } from '../../types'
 
 export const WEEK_SECONDS = 604_800
 export const RPV_UNIT = 10_000
+/** Below this many votes, income per 10,000 votes says nothing about what a new vote would earn. */
+export const RPV_MIN_VOTES = 10_000
 
 export type AssetLane = 'eth-stable' | 'btc' | 'stables' | 'aero' | 'long-tail'
 
@@ -130,11 +132,12 @@ function ratio(numerator: number, denominator: number): number | undefined {
   return numerator / denominator
 }
 
-export function buildOnchainAnalytics(pools: LiquidityPool[], epochs: LiquidityPoolEpoch[]): OnchainAnalytics {
+/** `fallbackPrice` values emissions when no pool carries a priced emissions token. */
+export function buildOnchainAnalytics(pools: LiquidityPool[], epochs: LiquidityPoolEpoch[], fallbackPrice = 0): OnchainAnalytics {
   const tokenSymbol = pools.find((pool) => pool.emissionsToken)?.emissionsToken?.symbol
     ?? (pools[0]?.chainId === 10 ? 'VELO' : 'AERO')
   const aeroPrice = pools.find((pool) => pool.emissionsToken && (pool.emissions?.price.price ?? 0) > 0)?.emissions?.price.price
-    ?? 0
+    ?? fallbackPrice
   const epochByLp = new Map(epochs.map((epoch) => [epoch.lp.toLowerCase(), epoch]))
   const scored = pools.map((pool): PoolScore => {
     const epoch = epochByLp.get(pool.lp.toLowerCase())
@@ -158,7 +161,7 @@ export function buildOnchainAnalytics(pools: LiquidityPool[], epochs: LiquidityP
       incentives,
       revenue,
       erRatio: ratio(emissionsUsd, revenue),
-      rpv: ratio(revenue, votes) === undefined ? undefined : (revenue / Math.max(votes, 1e-12)) * RPV_UNIT,
+      rpv: votes >= RPV_MIN_VOTES ? (revenue / votes) * RPV_UNIT : undefined,
       bribeRoi: ratio(votes, incentives),
       voteShare: 0,
     }
@@ -214,7 +217,7 @@ export function buildOnchainAnalytics(pools: LiquidityPool[], epochs: LiquidityP
     return best
   }, undefined)
 
-  const rpvLeaders = scored.filter((pool) => (pool.rpv ?? 0) > 0 && pool.votes > 0)
+  const rpvLeaders = scored.filter((pool) => (pool.rpv ?? 0) > 0)
     .sort((left, right) => (right.rpv ?? 0) - (left.rpv ?? 0))
     .slice(0, 12)
   const feeEngines = [...scored].sort((left, right) => right.fees - left.fees).slice(0, 12)
@@ -227,9 +230,8 @@ export function buildOnchainAnalytics(pools: LiquidityPool[], epochs: LiquidityP
     ?? [...pools].sort((left, right) => right.apr - left.apr)[0]
   const capitalUsd = 10_000
   const lockedTokens = aeroPrice > 0 ? capitalUsd / aeroPrice : 0
-  const voteWeeklyUsd = bestVote && bestVote.votes > 0
-    ? (bestVote.revenue / bestVote.votes) * lockedTokens
-    : 0
+  // The lock joins the pool's voters, so its own votes thin out the income per vote.
+  const voteWeeklyUsd = bestVote ? bestVote.revenue * lockedTokens / (bestVote.votes + lockedTokens) : 0
   const lpApr = bestLp?.apr ?? 0
 
   return {

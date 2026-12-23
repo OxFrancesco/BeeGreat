@@ -80,6 +80,13 @@ describe('assembleDune', () => {
   })
 })
 
+test('a missing Base share never turns the weekly total into a 24h volume', () => {
+  const now = 1_692_835_200 + 150 * 604_800
+  const snapshot = assembleDune({ now, weekly: [{ ts: now, volume: 1_900_000_000 }], share: [] })
+  expect(snapshot.volume7d).toBe(1_900_000_000)
+  expect(snapshot.volume24h).toBeUndefined()
+})
+
 describe('parseRpvLeaders', () => {
   test('keeps the latest epoch and drops dust wallets', () => {
     const parsed = parseRpvLeaders([

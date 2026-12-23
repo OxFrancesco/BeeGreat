@@ -3,7 +3,7 @@ import { createReportCache } from './report-cache'
 import { SugarClient } from '../../client'
 import { getChainSettings } from '../../config'
 import { readSnapshot, writeSnapshot } from '../snapshot'
-import { cacheStore, tuiExecution } from '../sugar-runtime'
+import { cacheStore, tuiExecution, tunedSettings } from '../sugar-runtime'
 import { duneApiKey, fetchDune, type DuneSnapshot } from './dune'
 import { fetchLlama, type LlamaSnapshot } from './llama'
 import { buildOnchainAnalytics, type OnchainAnalytics } from './metrics'
@@ -18,10 +18,14 @@ export type VeStats = {
   nftCount: number
 }
 
+export type AnalyticsSourceField = 'onchain' | 'dune' | 'llama' | 've'
+
 export type AnalyticsReport = {
   chain: number
   chainName: string
   loadedAt: number
+  /** When each source last answered; a failed refresh keeps the older data and its time. */
+  sourceTimes?: Partial<Record<AnalyticsSourceField, number>>
   onchain?: OnchainAnalytics
   dune?: DuneSnapshot
   llama?: LlamaSnapshot
@@ -63,25 +67,24 @@ export async function fetchVeStats(client: SugarClient): Promise<VeStats | undef
 }
 
 export async function loadOnchain(chain: number): Promise<{ onchain: OnchainAnalytics; ve?: VeStats }> {
-  const client = new SugarClient(chain, { cacheStore, settings: tuiExecution.settings, onRpcEvent: tuiExecution.onRpcEvent })
+  const client = new SugarClient(chain, { cacheStore, settings: tunedSettings(chain), onRpcEvent: tuiExecution.onRpcEvent })
   const [pools, epochs] = await Promise.all([
     client.getPools(),
     client.getLatestPoolEpochs(),
   ])
-  const onchain = buildOnchainAnalytics(pools, epochs)
   let ve: VeStats | undefined
   try {
     ve = await fetchVeStats(client)
   } catch {
     ve = undefined
   }
-  if (ve && onchain.aeroPrice === 0 && ve.price > 0) onchain.aeroPrice = ve.price
-  return { onchain, ve }
+  return { onchain: buildOnchainAnalytics(pools, epochs, ve?.price), ve }
 }
 
 export async function loadAnalytics(
   chain: number,
   onUpdate?: (report: AnalyticsReport) => void,
+  fresh = false,
 ): Promise<AnalyticsReport> {
   const report: AnalyticsReport = {
     chain,
@@ -91,7 +94,7 @@ export async function loadAnalytics(
   }
   const publish = () => onUpdate?.({ ...report, errors: [...report.errors] })
 
-  const duneTask = fetchDune(chain).then((dune) => {
+  const duneTask = fetchDune(chain, fresh).then((dune) => {
     report.dune = dune
     if (!dune && chain === 8453 && !duneApiKey()) {
       report.errors.push('Set DUNE_API_KEY to load Dune Analytics')
@@ -102,7 +105,7 @@ export async function loadAnalytics(
     publish()
   })
 
-  const llamaTask = fetchLlama(chain).then((llama) => {
+  const llamaTask = fetchLlama(chain, fresh).then((llama) => {
     report.llama = llama
     publish()
   }).catch((cause: unknown) => {

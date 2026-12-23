@@ -46,12 +46,10 @@ export type DuneSnapshot = {
   queries: DuneQuery[]
   executedAt?: string
   tvlNow?: number
-  fees24h?: number
   fees7d?: number
   fees30d?: number
   volume24h?: number
   volume7d?: number
-  holdersRevenue24h?: number
   holdersRevenue7d?: number
   weeks: DuneWeek[]
   rivals: DuneRival[]
@@ -277,12 +275,10 @@ export function assembleDune(input: {
     queries: AERO_QUERIES,
     executedAt: input.endedAt,
     tvlNow: latest?.tvl || undefined,
-    fees24h: last7?.fees || undefined,
     fees7d: last7?.fees || undefined,
     fees30d: last30.reduce((sum, week) => sum + week.fees, 0) || undefined,
-    volume24h: aeroVolume || last7?.volume || undefined,
+    volume24h: aeroVolume || undefined,
     volume7d: last7?.volume || undefined,
-    holdersRevenue24h: last7 ? last7.holders || (last7.fees + last7.bribes) || undefined : undefined,
     holdersRevenue7d: last7 ? last7.holders || (last7.fees + last7.bribes) || undefined : undefined,
     weeks: series,
     rivals,
@@ -341,9 +337,10 @@ ORDER BY 2 DESC
 LIMIT 12
 `
 
-const WEEKLY_SQL = `
+/** Unix weeks start on Thursday 00:00 UTC, like the epochs and `weekStart`; `date_trunc` would start on Monday. */
+export const WEEKLY_SQL = `
 SELECT
-  CAST(to_unixtime(date_trunc('week', block_time)) AS bigint) AS ts,
+  CAST(floor(to_unixtime(block_time) / 604800) * 604800 AS bigint) AS ts,
   SUM(amount_usd) AS volume
 FROM dex.trades
 WHERE blockchain = 'base'
@@ -373,15 +370,19 @@ async function executeSql(key: string, sql: string): Promise<DuneRow[]> {
   throw new Error('Dune SQL timed out')
 }
 
-const duneCache = new Map<number, { expiresAt: number; promise: Promise<DuneSnapshot | undefined> }>()
+const duneCache = new Map<number, { expiresAt: number; pending: boolean; promise: Promise<DuneSnapshot | undefined> }>()
 const DUNE_TTL_MS = 5 * 60_000
 
 export function fetchDune(chainId: number, fresh = false): Promise<DuneSnapshot | undefined> {
   const cached = duneCache.get(chainId)
-  if (!fresh && cached && cached.expiresAt > Date.now()) return cached.promise
+  // SQL runs cost credits, so even a refresh joins one that is still going.
+  if (cached && (cached.pending || (!fresh && cached.expiresAt > Date.now()))) return cached.promise
   const promise = loadDune(chainId)
-  duneCache.set(chainId, { expiresAt: Date.now() + DUNE_TTL_MS, promise })
-  promise.catch(() => duneCache.delete(chainId))
+  const entry = { expiresAt: Date.now() + DUNE_TTL_MS, pending: true, promise }
+  duneCache.set(chainId, entry)
+  promise.then(() => { entry.pending = false }, () => {
+    if (duneCache.get(chainId) === entry) duneCache.delete(chainId)
+  })
   return promise
 }
 

@@ -1,29 +1,38 @@
-import { TextAttributes } from '@opentui/core'
+import { TextAttributes, type ScrollBoxRenderable } from '@opentui/core'
 import { useKeyboard, useTerminalDimensions } from '@opentui/react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { formatCliError } from '../../cli'
+import { terminalScalar } from '../../send'
 import { SelectDialog } from '../dialogs'
-import { formatNumber, formatPercent, formatRatio, formatUsd, pad, weekLabel } from '../format'
+import { fit, formatAge, formatNumber, formatPercent, formatRatio, formatUsd, pad, weekLabel } from '../format'
 import { renderColumns, renderDonut, renderHBar, renderHeatmap, renderLines, renderScatter, renderWaterfall, DITHER_COLORS, type DitherColor } from '../analytics/dither'
-import type { AnalyticsReport } from '../analytics/load'
+import type { AnalyticsReport, AnalyticsSourceField } from '../analytics/load'
 import { loadTuiAnalytics } from '../sugar'
 import { isSaneTurnover, laneLabel, type AssetLane, type PoolScore } from '../analytics/metrics'
 import { SOURCE } from '../analytics/sources'
 import { ChartBox, DitherLines, Kpi, Legend, Panel } from '../analytics/view'
 import { theme } from '../theme'
 import { useApp } from '../store'
-import { ScreenFrame, Spinner } from '../widgets'
+import { ENTER, ScreenFrame, Spinner } from '../widgets'
 
 const TABS = ['health', 'flywheel', 'trade', 'token', 'arena'] as const
 type Tab = (typeof TABS)[number]
-type TradeLens = 'tvl' | 'volume' | 'fees' | 'efficiency' | 'rpv'
+type TradeLens = 'tvl' | 'volume' | 'fees' | 'turnover' | 'rpv'
 const TRADE_LENSES: readonly { lens: TradeLens; title: string }[] = [
   { lens: 'tvl', title: 'TVL, largest first' },
   { lens: 'volume', title: 'Weekly volume' },
   { lens: 'fees', title: 'Weekly fees' },
-  { lens: 'efficiency', title: 'Efficiency (fees per TVL)' },
-  { lens: 'rpv', title: 'Rewards per vote' },
+  { lens: 'turnover', title: 'Turnover (volume / TVL)' },
+  { lens: 'rpv', title: 'Voter income per 10k votes' },
 ]
+/** The pool table's own column for each sort; TVL and fees already have one. */
+const LENS_COLUMN = {
+  tvl: { title: 'VOLUME', value: (pool) => formatUsd(pool.volume) },
+  fees: { title: 'VOLUME', value: (pool) => formatUsd(pool.volume) },
+  volume: { title: 'VOLUME', value: (pool) => formatUsd(pool.volume) },
+  turnover: { title: 'TURNOVER', value: (pool) => turnsLabel(pool.efficiency) },
+  rpv: { title: 'PER 10K', value: (pool) => usdOrDash(pool.rpv) },
+} satisfies Record<TradeLens, { title: string; value: (pool: PoolScore) => string }>
 const MIN_TRADE_TVL = 100_000
 
 const LANE_COLOR = {
@@ -41,6 +50,8 @@ function erColor(ratio: number | undefined): string {
   return theme.error
 }
 
+const usdOrDash = (value: number | undefined): string => value === undefined ? '—' : formatUsd(value)
+
 function signedUsd(value: number): string {
   const text = formatUsd(Math.abs(value))
   return value > 0 ? `+${text}` : value < 0 ? `-${text}` : text
@@ -55,18 +66,19 @@ export function AnalyticsScreen() {
   const [error, setError] = useState<string>()
   const [nonce, setNonce] = useState(0)
   const [selected, setSelected] = useState(0)
+  // Live cursor for batched key events; see BrowseList.
+  const selectedRef = useRef(0)
   const [lens, setLens] = useState<TradeLens>('tvl')
+  const scroll = useRef<ScrollBoxRenderable>(null)
 
   useEffect(() => {
     let cancelled = false
     setLoading(true)
     setError(undefined)
-    loadTuiAnalytics(app.chain, (next) => {
-      if (!cancelled) {
-        setReport(next)
-        setLoading(false)
-      }
-    }, nonce > 0).then((next) => {
+    const pending = loadTuiAnalytics(app.chain, (next) => {
+      if (!cancelled) setReport(next)
+    }, nonce > 0)
+    pending.promise.then((next) => {
       if (!cancelled) {
         setReport(next)
         setLoading(false)
@@ -79,17 +91,20 @@ export function AnalyticsScreen() {
     })
     return () => {
       cancelled = true
+      pending.cancel()
     }
   }, [app.chain, nonce])
 
   const rows = useMemo(() => {
     const onchain = report?.onchain
     if (!onchain) return []
-    if (tab === 'flywheel') return onchain.rpvLeaders
+    if (tab === 'flywheel') return onchain.rpvLeaders.slice(0, 10)
     if (tab === 'trade') {
-      const list = onchain.pools.filter((pool) => pool.tvl >= MIN_TRADE_TVL)
+      const list = onchain.pools.filter((pool) => pool.tvl >= MIN_TRADE_TVL
+        && (lens !== 'turnover' || isSaneTurnover(pool.tvl, pool.volume))
+        && (lens !== 'rpv' || pool.rpv !== undefined))
       if (lens === 'fees') list.sort((left, right) => right.fees - left.fees)
-      else if (lens === 'efficiency') list.sort((left, right) => right.efficiency - left.efficiency)
+      else if (lens === 'turnover') list.sort((left, right) => right.efficiency - left.efficiency)
       else if (lens === 'rpv') list.sort((left, right) => (right.rpv ?? 0) - (left.rpv ?? 0))
       else if (lens === 'volume') list.sort((left, right) => right.volume - left.volume)
       else list.sort((left, right) => right.tvl - left.tvl)
@@ -99,6 +114,22 @@ export function AnalyticsScreen() {
   }, [report, tab, lens])
 
   const active = Math.min(selected, Math.max(0, rows.length - 1))
+  const select = (next: number) => {
+    selectedRef.current = next
+    setSelected(next)
+  }
+  const openTab = (next: Tab) => {
+    setTab(next)
+    select(0)
+    if (scroll.current) scroll.current.scrollTop = 0
+  }
+  /** Move the table cursor; past either end, or without a table, scroll the page. */
+  const step = (by: 1 | -1) => {
+    const next = Math.min(selectedRef.current, Math.max(0, rows.length - 1)) + by
+    if (next < 0 || next >= rows.length) return scroll.current?.scrollBy(by)
+    select(next)
+    scroll.current?.scrollChildIntoView(rowId(next))
+  }
 
   useKeyboard((key) => {
     if (app.dialogOpen) return
@@ -106,13 +137,13 @@ export function AnalyticsScreen() {
     if (key.ctrl && key.name === 'r') {
       return setNonce((current) => current + 1)
     }
-    if (key.name === 'left' || key.name === 'h') return setTab(TABS[(TABS.indexOf(tab) + TABS.length - 1) % TABS.length])
-    if (key.name === 'right' || key.name === 'l') return setTab(TABS[(TABS.indexOf(tab) + 1) % TABS.length])
-    if (key.name >= '1' && key.name <= '5') return setTab(TABS[Number(key.name) - 1] ?? tab)
+    if (key.name === 'left' || key.name === 'h') return openTab(TABS[(TABS.indexOf(tab) + TABS.length - 1) % TABS.length])
+    if (key.name === 'right' || key.name === 'l') return openTab(TABS[(TABS.indexOf(tab) + 1) % TABS.length])
+    if (key.name >= '1' && key.name <= '5') return openTab(TABS[Number(key.name) - 1] ?? tab)
     if (tab === 'trade' && key.name === 'o') {
       const pick = (next: TradeLens) => () => {
         setLens(next)
-        setSelected(0)
+        select(0)
       }
       return app.openDialog((close) => (
         <SelectDialog title="Sort pools" close={close} items={TRADE_LENSES.map((entry) => ({
@@ -122,10 +153,14 @@ export function AnalyticsScreen() {
         }))} />
       ))
     }
-    if (key.name === 'up' || key.name === 'k') return setSelected(Math.max(0, active - 1))
-    if (key.name === 'down' || key.name === 'j') return setSelected(Math.min(rows.length - 1, active + 1))
-    if ((key.name === 'return' || key.name === 'enter' || key.name === 'linefeed') && rows[active]) {
-      const pool = rows[active]
+    if (key.name === 'pageup' || key.name === 'pagedown') {
+      const page = Math.max(1, (scroll.current?.viewport.height ?? 2) - 1)
+      return scroll.current?.scrollBy(key.name === 'pageup' ? -page : page)
+    }
+    if (key.name === 'up' || key.name === 'k') return step(-1)
+    if (key.name === 'down' || key.name === 'j') return step(1)
+    const pool = rows[Math.min(selectedRef.current, rows.length - 1)]
+    if (ENTER.has(key.name) && pool) {
       app.push({ name: 'action', action: 'epochs', preset: { lp: pool.lp } })
     }
   })
@@ -138,11 +173,14 @@ export function AnalyticsScreen() {
   const dune = report?.dune
   const llama = report?.llama
   const onchain = report?.onchain
+  const oldest = report ? Math.min(report.loadedAt, ...Object.values(report.sourceTimes ?? {})) : 0
+  const tvlSource = onchain ? 'sugar' : 'llama'
+  const volumeSource = dune?.volume24h !== undefined ? 'dune' : 'llama'
   const hasEpoch = settled !== undefined && ((settled.revenue ?? 0) > 1_000 || (settled.emissionsUsd ?? 0) > 1_000)
 
   const hints = [
-    { key: '←→', label: 'tab' },
-    { key: '1-5', label: 'jump' },
+    { key: '←→/1-5', label: 'tab' },
+    { key: '↑↓', label: rows.length > 0 ? 'move' : 'scroll' },
     ...(tab === 'trade' ? [{ key: 'o', label: `sort: ${lens}` }] : []),
     ...(rows.length > 0 ? [{ key: 'enter', label: 'epoch' }] : []),
     { key: 'ctrl+r', label: 'refresh' },
@@ -153,6 +191,13 @@ export function AnalyticsScreen() {
     <ScreenFrame title="Analytics" hints={hints}>
       <box flexGrow={1} minHeight={0} flexDirection="column">
         <TabBar tab={tab} />
+        {report && (loading || error) ? (
+          <box height={1} flexShrink={0} paddingLeft={1}>
+            {error
+              ? <text fg={theme.warning}>{fit(`⚠ refresh failed: ${error}`, dimensions.width - 6)}</text>
+              : <text fg={theme.textMuted}>◌ {oldest < report.loadedAt ? `data from ${formatAge(oldest)} — ` : ''}refreshing…</text>}
+          </box>
+        ) : null}
         {loading && !report ? (
           <box flexGrow={1} justifyContent="center" alignItems="center">
             <Spinner label="Loading Sugar, Dune, and DefiLlama…" activity />
@@ -162,15 +207,15 @@ export function AnalyticsScreen() {
             <text fg={theme.error}>{error}</text>
           </box>
         ) : (
-          <scrollbox flexGrow={1} minHeight={0}>
+          <scrollbox ref={scroll} flexGrow={1} minHeight={0}>
             {tab === 'health' ? (
               <box flexDirection="row" gap={1} flexShrink={0} paddingBottom={1}>
-                <Kpi label="TVL" value={formatUsd(onchain?.tvl ?? llama?.tvlNow ?? 0)} source="sugar" />
-                <Kpi label="VOL 24H" value={formatUsd(dune?.volume24h ?? llama?.volume24h ?? 0)} source="dune" />
-                <Kpi label="FEES 24H" value={formatUsd(llama?.fees24h ?? 0)} source="llama" />
+                <Kpi label="TVL" value={usdOrDash(onchain?.tvl ?? llama?.tvlNow)} source={tvlSource} />
+                <Kpi label="VOL 24H" value={usdOrDash(dune?.volume24h ?? llama?.volume24h)} source={volumeSource} />
+                <Kpi label="FEES 24H" value={usdOrDash(llama?.fees24h)} source="llama" />
                 <Kpi
                   label="BASE SHARE"
-                  value={formatPercent(dune?.baseShare24h)}
+                  value={dune?.baseShare24h === undefined ? '—' : formatPercent(dune.baseShare24h)}
                   source="dune"
                   color={theme.primary}
                 />
@@ -182,9 +227,9 @@ export function AnalyticsScreen() {
                 />
               </box>
             ) : null}
-            {tab === 'health' ? <HealthTab report={report} wide={wide} chartWidth={chartWidth} chartHeight={chartHeight} /> : null}
-            {tab === 'flywheel' ? <FlywheelTab report={report} rows={rows} active={active} wide={wide} chartWidth={chartWidth} hasEpoch={hasEpoch} /> : null}
-            {tab === 'trade' ? <TradeTab report={report} rows={rows} active={active} lens={lens} wide={wide} chartWidth={chartWidth} chartHeight={chartHeight} /> : null}
+            {tab === 'health' ? <HealthTab report={report} loading={loading} wide={wide} chartWidth={chartWidth} chartHeight={chartHeight} /> : null}
+            {tab === 'flywheel' ? <FlywheelTab report={report} loading={loading} rows={rows} active={active} wide={wide} chartWidth={chartWidth} hasEpoch={hasEpoch} /> : null}
+            {tab === 'trade' ? <TradeTab report={report} loading={loading} rows={rows} active={active} lens={lens} wide={wide} chartWidth={chartWidth} chartHeight={chartHeight} /> : null}
             {tab === 'token' ? <TokenTab report={report} wide={wide} chartWidth={chartWidth} chartHeight={chartHeight} /> : null}
             {tab === 'arena' ? <ArenaTab report={report} /> : null}
             <SourcesBar report={report} />
@@ -218,7 +263,10 @@ function turnsLabel(value: number): string {
   return `${value.toFixed(value >= 10 ? 0 : 1)}x`
 }
 
-function HealthTab(props: { report?: AnalyticsReport; wide: boolean; chartWidth: number; chartHeight: number }) {
+/** Label and axis columns that `renderLines` puts left of the plot. */
+const AXIS_COLUMNS = 7
+
+function HealthTab(props: { report?: AnalyticsReport; loading: boolean; wide: boolean; chartWidth: number; chartHeight: number }) {
   const dune = props.report?.dune
   const llama = props.report?.llama
   const onchain = props.report?.onchain
@@ -256,15 +304,15 @@ function HealthTab(props: { report?: AnalyticsReport; wide: boolean; chartWidth:
     <box gap={1}>
       <box flexDirection={props.wide ? 'row' : 'column'} gap={1} flexShrink={0}>
         <Panel title="Weekly volume" source={weeks.length > 0 ? 'dune' : undefined} hint={weeks.length > 0 ? undefined : 'needs Dune key'}>
-          {weeks.length === 0 ? <EmptyChart /> : (
+          {weeks.length === 0 ? <EmptyChart loading={props.loading} /> : (
             <ChartBox width={Math.min(Math.max(props.chartWidth, 20), 46)}>
               <DitherLines rows={volumeLines} />
-              <text fg={theme.textMuted}>{firstWeek}{''.padEnd(Math.max(2, Math.min(props.chartWidth, 46) - firstWeek.length - lastWeek.length - 6))}{lastWeek}</text>
+              <text fg={theme.textMuted}>{''.padEnd(AXIS_COLUMNS)}{firstWeek}{''.padEnd(Math.max(2, Math.min(Math.max(props.chartWidth, 20), 46) - AXIS_COLUMNS - firstWeek.length - lastWeek.length))}{lastWeek}</text>
             </ChartBox>
           )}
         </Panel>
         <Panel title="Base 24h share" source="dune">
-          {rivals.length === 0 ? <EmptyChart /> : (
+          {rivals.length === 0 ? <EmptyChart loading={props.loading} /> : (
             <box>
               {rivals.map((rival, index) => (
                 <ShareRow
@@ -283,7 +331,7 @@ function HealthTab(props: { report?: AnalyticsReport; wide: boolean; chartWidth:
       </box>
       <box flexDirection={props.wide ? 'row' : 'column'} gap={1} flexShrink={0}>
         <Panel title="TVL mix" source="sugar">
-          {onchain ? <DonutComposition onchain={onchain} /> : <EmptyChart />}
+          {onchain ? <DonutComposition onchain={onchain} /> : <EmptyChart loading={props.loading} />}
         </Panel>
         {llamaWeeks.length > 1 ? (
           <Panel title="Weekly fees · CL vs legacy" source="llama">
@@ -297,14 +345,14 @@ function HealthTab(props: { report?: AnalyticsReport; wide: boolean; chartWidth:
           </Panel>
         ) : (
           <Panel title="Turnover" source="sugar">
-            {onchain ? <Efficiency onchain={onchain} width={Math.max(12, props.chartWidth - 24)} /> : <EmptyChart />}
+            {onchain ? <Efficiency onchain={onchain} width={Math.max(12, props.chartWidth - 24)} /> : <EmptyChart loading={props.loading} />}
           </Panel>
         )}
       </box>
       {(weeks.length > 0 || llamaWeeks.length > 0) ? (
         <Panel title="16-week activity" hint={weeks.length > 0 ? 'weekly volume' : 'weekly fees'} source={weeks.length > 0 ? 'dune' : 'llama'} flexGrow={0}>
           <DitherLines rows={activityHeat} />
-          <text fg={theme.textMuted}>older → recent · one column per week</text>
+          <text fg={theme.textMuted}>older → recent · 4 weeks per column, top to bottom</text>
         </Panel>
       ) : null}
     </box>
@@ -435,12 +483,15 @@ function Efficiency(props: { onchain: NonNullable<AnalyticsReport['onchain']>; w
   )
 }
 
+const rowId = (index: number) => `analytics-row-${index}`
+
 function shortPool(symbol: string): string {
-  return symbol.replace(/^CL\d+-/, '').replace(/^(v|s)AMM-/, '')
+  return terminalScalar(symbol).replace(/^CL\d+-/, '').replace(/^(v|s)AMM-/, '')
 }
 
 function FlywheelTab(props: {
   report?: AnalyticsReport
+  loading: boolean
   rows: PoolScore[]
   active: number
   wide: boolean
@@ -451,7 +502,7 @@ function FlywheelTab(props: {
   const dune = props.report?.dune
   const settled = onchain?.settled
   const doors = onchain?.threeDoors
-  const votePools = props.rows.filter((pool) => (pool.rpv ?? 0) > 0).slice(0, 10)
+  const votePools = props.rows
   const bribes = (onchain?.bribeLeaders ?? []).filter((pool) => (pool.bribeRoi ?? 0) > 0).slice(0, 5)
   const barWidth = Math.max(12, props.chartWidth - 26)
   const doorMax = Math.max(doors?.lpWeeklyUsd ?? 0, doors?.voteWeeklyUsd ?? 0, 1)
@@ -459,10 +510,10 @@ function FlywheelTab(props: {
     <box flexDirection={props.wide ? 'row' : 'column'} gap={1}>
       <Panel title="Best pools to vote" source="sugar">
         <text fg={theme.textMuted}>{`${pad('POOL', 20)} ${pad('RPV', 8)} ${pad('FEES', 8)} BRIBES`}</text>
-        {votePools.length === 0 ? (
+        {!onchain ? <EmptyChart loading={props.loading} /> : votePools.length === 0 ? (
           <text fg={theme.textMuted}>No settled voter rewards yet</text>
         ) : votePools.map((pool, index) => (
-          <box key={pool.lp} height={1} backgroundColor={index === props.active ? theme.primary : undefined}>
+          <box key={pool.lp} id={rowId(index)} height={1} backgroundColor={index === props.active ? theme.primary : undefined}>
             <text fg={index === props.active ? theme.selectedText : theme.text}>
               {pad(shortPool(pool.symbol), 20)}
               {' '}
@@ -477,7 +528,7 @@ function FlywheelTab(props: {
       </Panel>
       <box flexGrow={1} gap={1}>
         <Panel title="This epoch" source="sugar" flexGrow={0}>
-          {props.hasEpoch && settled ? (
+          {!onchain ? <EmptyChart loading={props.loading} /> : props.hasEpoch && settled ? (
             <box>
               <EpochFlow settled={settled} width={Math.max(20, props.chartWidth - 8)} />
               <text fg={theme.textMuted}>most votes  {settled.topByVotes.slice(0, 3).map((pool) => shortPool(pool.symbol)).join('  ·  ')}</text>
@@ -487,7 +538,7 @@ function FlywheelTab(props: {
           )}
         </Panel>
         <Panel title="Same $10k" source="sugar" flexGrow={0}>
-          {doors ? (
+          {!onchain ? <EmptyChart loading={props.loading} /> : doors ? (
             <box>
               <ShareRow name="Hold" value={0} max={doorMax} width={barWidth} y={0} label="price" />
               <ShareRow name={`LP ${shortPool(doors.lpPool ?? '')}`} value={doors.lpWeeklyUsd} max={doorMax} width={barWidth} y={1} label={`${formatUsd(doors.lpWeeklyUsd)}/w`} />
@@ -538,6 +589,7 @@ function FlywheelTab(props: {
 
 function TradeTab(props: {
   report?: AnalyticsReport
+  loading: boolean
   rows: PoolScore[]
   active: number
   lens: TradeLens
@@ -547,6 +599,7 @@ function TradeTab(props: {
 }) {
   const dune = props.report?.dune
   const onchain = props.report?.onchain
+  const column = LENS_COLUMN[props.lens]
   const weeks = (dune?.weeks ?? []).filter((week) => week.volume > 0)
   const bars = renderColumns({
     values: weeks.map((week) => week.volume),
@@ -559,11 +612,11 @@ function TradeTab(props: {
   return (
     <box gap={1}>
       <Panel title={`Pools by ${props.lens}`} source="sugar">
-        <text fg={theme.textMuted}>{`${pad('POOL', 22)} ${pad('TYPE', 6)} ${pad('TVL', 10)} ${pad('FEES', 8)}  LANE`}</text>
-        {props.rows.length === 0 ? (
-          <text fg={theme.textMuted}>No pools above $100k TVL</text>
+        <text fg={theme.textMuted}>{`${pad('POOL', 22)} ${pad('TYPE', 6)} ${pad('TVL', 10)} ${pad('FEES', 8)} ${pad(column.title, 9)} LANE`}</text>
+        {!onchain ? <EmptyChart loading={props.loading} /> : props.rows.length === 0 ? (
+          <text fg={theme.textMuted}>No pools to rank</text>
         ) : props.rows.map((pool, index) => (
-          <box key={pool.lp} height={1} backgroundColor={index === props.active ? theme.primary : undefined}>
+          <box key={pool.lp} id={rowId(index)} height={1} backgroundColor={index === props.active ? theme.primary : undefined}>
             <text fg={index === props.active ? theme.selectedText : theme.text}>
               {pad(shortPool(pool.symbol), 22)}
               {' '}
@@ -572,7 +625,9 @@ function TradeTab(props: {
               {pad(formatUsd(pool.tvl), 10)}
               {' '}
               {pad(pool.fees > 0 ? formatUsd(pool.fees) : '—', 8)}
-              {'  '}
+              {' '}
+              {pad(column.value(pool), 9)}
+              {' '}
               <span fg={index === props.active ? theme.selectedText : theme.textMuted}>{laneLabel(pool.lane)}</span>
             </text>
           </box>
@@ -645,7 +700,7 @@ function TokenTab(props: { report?: AnalyticsReport; wide: boolean; chartWidth: 
   const llama = props.report?.llama
   const onchain = props.report?.onchain
   const settled = onchain?.settled
-  const mcap = llama?.mcap ?? (ve && ve.price > 0 ? ve.tokenSupply * ve.price : 0)
+  const mcap = llama?.mcap ?? (ve && ve.price > 0 ? ve.tokenSupply * ve.price : undefined)
   const annualIncomePerVe = ve && ve.votingPower > 0 && settled && settled.revenue > 1_000
     ? (settled.revenue / ve.votingPower) * 52
     : undefined
@@ -689,13 +744,13 @@ function TokenTab(props: { report?: AnalyticsReport; wide: boolean; chartWidth: 
         )}
       </Panel>
       <Panel title="Valuation" source="llama">
-        <text fg={theme.text}>mcap {formatUsd(mcap)}</text>
+        <text fg={theme.text}>mcap {usdOrDash(mcap)}</text>
         <text fg={theme.textMuted}>
-          fees 24h {formatUsd(llama?.fees24h ?? 0)}
-          {'   '}30d {formatUsd(llama?.fees30d ?? 0)}
+          fees 24h {usdOrDash(llama?.fees24h)}
+          {'   '}30d {usdOrDash(llama?.fees30d)}
         </text>
         <text fg={theme.textMuted}>
-          P/S {annualFees > 0 && mcap > 0 ? `${(mcap / annualFees).toFixed(1)}x` : '—'}
+          P/S {annualFees > 0 && mcap ? `${(mcap / annualFees).toFixed(1)}x` : '—'}
           {'   '}P/F 30d {llama?.fees30d && mcap ? `${(mcap / llama.fees30d).toFixed(1)}x` : '—'}
         </text>
       </Panel>
@@ -725,29 +780,34 @@ function ArenaTab(props: { report?: AnalyticsReport }) {
   )
 }
 
-function EmptyChart() {
-  return <text fg={theme.textMuted}>Waiting for this source…</text>
+function EmptyChart(props: { loading: boolean }) {
+  return <text fg={theme.textMuted}>{props.loading ? 'Waiting for this source…' : 'No data from this source'}</text>
 }
 
 function SourcesBar(props: { report?: AnalyticsReport }) {
   const sugar = props.report?.onchain !== undefined
   const dune = props.report?.dune !== undefined
   const llama = props.report?.llama !== undefined
+  /** Set when the last refresh of this source failed and older data is still shown. */
+  const age = (field: AnalyticsSourceField) => {
+    const time = props.report?.sourceTimes?.[field]
+    return props.report && time !== undefined && time < props.report.loadedAt ? ` (${formatAge(time)})` : ''
+  }
   return (
     <box flexShrink={0} paddingLeft={1} paddingTop={1} gap={0}>
       <text fg={theme.textMuted}>
         <span fg={theme.text}>Sources</span>
         {'  '}
-        <span fg={sugar ? SOURCE.sugar.color : theme.textMuted}>{sugar ? '●' : '○'} Sugar</span>
+        <span fg={sugar ? SOURCE.sugar.color : theme.textMuted}>{sugar ? '●' : '○'} Sugar{age('onchain')}</span>
         <span> on-chain</span>
         {'   '}
-        <span fg={dune ? SOURCE.dune.color : theme.textMuted}>{dune ? '●' : '○'} Dune</span>
+        <span fg={dune ? SOURCE.dune.color : theme.textMuted}>{dune ? '●' : '○'} Dune{age('dune')}</span>
         <span> dune.com · Hoodie Crew #7907454 · dex.trades</span>
         {'   '}
-        <span fg={llama ? SOURCE.llama.color : theme.textMuted}>{llama ? '●' : '○'} DefiLlama</span>
+        <span fg={llama ? SOURCE.llama.color : theme.textMuted}>{llama ? '●' : '○'} DefiLlama{age('llama')}</span>
         <span> defillama.com · fees/TVL</span>
       </text>
-      {props.report?.errors[0] ? <text fg={theme.warning}>{props.report.errors[0]}</text> : null}
+      {(props.report?.errors ?? []).map((error) => <text key={error} fg={theme.warning}>{error}</text>)}
     </box>
   )
 }

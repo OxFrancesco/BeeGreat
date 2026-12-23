@@ -1,4 +1,4 @@
-import { invalidateReport, loadAnalyticsShared, peekReport } from './analytics/load'
+import { invalidateReport, loadAnalyticsShared, peekReport, type AnalyticsReport } from './analytics/load'
 import { fetchLlama } from './analytics/llama'
 import { clearTuiPrefetch, prefetchTuiAction, runTuiAction, subscribeTuiAction, subscribeTuiRpcActivity, tuiTokenCatalog, warmChain } from './sugar-runtime'
 import type { TuiWorkerMessage, TuiWorkerRequest, TuiWorkerResult } from './worker-protocol'
@@ -18,14 +18,22 @@ async function execute(request: TuiWorkerRequest): Promise<TuiWorkerResult> {
     case 'llama':
       return { kind: 'llama', data: await fetchLlama(request.chain) }
     case 'analytics': {
-      if (request.fresh) {
-        invalidateReport(request.chain)
-        await clearTuiPrefetch()
+      let active = true
+      subscriptions.set(request.id, () => { active = false })
+      const update = (report: AnalyticsReport) => {
+        if (active) send({ id: request.id, kind: 'analytics-update', report })
       }
-      const saved = peekReport(request.chain)
-      if (saved) send({ id: request.id, kind: 'analytics-update', report: saved })
-      const data = await loadAnalyticsShared(request.chain, (report) => send({ id: request.id, kind: 'analytics-update', report }))
-      return { kind: 'analytics', data }
+      try {
+        if (request.fresh) {
+          invalidateReport(request.chain)
+          await clearTuiPrefetch()
+        }
+        const saved = peekReport(request.chain)
+        if (saved) update(saved)
+        return { kind: 'analytics', data: await loadAnalyticsShared(request.chain, update, request.fresh) }
+      } finally {
+        subscriptions.delete(request.id)
+      }
     }
     case 'warm':
       warmChain(request.chain, request.wallet)

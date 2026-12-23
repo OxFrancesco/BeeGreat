@@ -99,6 +99,7 @@ function sample(values: number[], width: number): number[] {
 function axisLabel(value: number, width: number): string {
   const abs = Math.abs(value)
   const text = !Number.isFinite(value) ? '-'
+    : value === 0 ? '0'
     : abs >= 10_000_000_000 ? `${(value / 1_000_000_000).toFixed(0)}B`
     : abs >= 1_000_000_000 ? `${(value / 1_000_000_000).toFixed(1)}B`
     : abs >= 10_000_000 ? `${(value / 1_000_000).toFixed(0)}M`
@@ -132,7 +133,7 @@ export function renderArea(options: {
     const high = ((height - y) / height) * max
     const low = ((height - y - 1) / height) * max
     const label = y === 0 || y === height - 1 || y === Math.floor(height / 2)
-      ? axisLabel(high, axisWidth)
+      ? axisLabel(y === height - 1 ? 0 : high, axisWidth)
       : ' '.repeat(axisWidth)
     const row: DitherCell[] = [...label].map((ch) => ({ ch, color: theme.textMuted }))
     row.push({ ch: y === height - 1 ? '└' : '│', color: theme.border })
@@ -235,7 +236,7 @@ export function renderColumns(options: {
     const high = ((height - y) / height) * max
     const low = ((height - y - 1) / height) * max
     const label = y === 0 || y === height - 1 || y === Math.floor(height / 2)
-      ? axisLabel(high, axisWidth)
+      ? axisLabel(y === height - 1 ? 0 : high, axisWidth)
       : ' '.repeat(axisWidth)
     const row: DitherCell[] = [...label].map((ch) => ({ ch, color: theme.textMuted }))
     row.push({ ch: y === height - 1 ? '└' : '│', color: theme.border })
@@ -371,7 +372,7 @@ export function renderLines(options: {
   for (let cy = 0; cy < height; cy++) {
     const high = ((height - cy) / height) * max
     const label = cy === 0 || cy === height - 1 || cy === Math.floor(height / 2)
-      ? axisLabel(high, axisWidth)
+      ? axisLabel(cy === height - 1 ? 0 : high, axisWidth)
       : ' '.repeat(axisWidth)
     const row: DitherCell[] = [...label].map((ch) => ({ ch, color: theme.textMuted }))
     row.push({ ch: cy === height - 1 ? '└' : '│', color: theme.border })
@@ -535,9 +536,9 @@ export function renderScatter(options: {
     grid[y]![x] = { ch: '●', color: DITHER_COLORS[point.color] }
   }
   return grid.map((row, y) => {
-    const high = ((height - y) / height) * maxY
+    const high = ((height - 1 - y) / (height - 1)) * maxY
     const label = y === 0 || y === height - 1 || y === Math.floor(height / 2)
-      ? axisLabel(high, axisWidth)
+      ? axisLabel(y === height - 1 ? 0 : high, axisWidth)
       : ' '.repeat(axisWidth)
     const cells: DitherCell[] = [...label].map((ch) => ({ ch, color: theme.textMuted }))
     cells.push({ ch: y === height - 1 ? '└' : '│', color: theme.border })

@@ -1,4 +1,5 @@
 import { TextAttributes } from '@opentui/core'
+import { useTerminalDimensions } from '@opentui/react'
 import { memo, type ReactNode } from 'react'
 import { theme } from '../theme'
 import { groupRuns, type DitherCell } from './dither'
@@ -58,12 +59,16 @@ export function Panel(props: {
   )
 }
 
+/** Five cards share the row; below this width a label and its source no longer fit on one line. */
+const KPI_SOURCE_WIDTH = 125
+
 export function Kpi(props: { label: string; value: string; source?: AnalyticSource; color?: string }) {
+  const showSource = useTerminalDimensions().width >= KPI_SOURCE_WIDTH
   return (
     <box
       flexGrow={1}
       minWidth={14}
-      height={3}
+      height={4}
       border
       borderStyle="rounded"
       borderColor={theme.border}
@@ -73,7 +78,7 @@ export function Kpi(props: { label: string; value: string; source?: AnalyticSour
     >
       <text fg={theme.textMuted}>
         {props.label}
-        {props.source ? <span>  <span fg={SOURCE[props.source].color}>{SOURCE[props.source].label}</span></span> : null}
+        {props.source && showSource ? <span>  <span fg={SOURCE[props.source].color}>{SOURCE[props.source].label}</span></span> : null}
       </text>
       <text fg={props.color ?? theme.text} attributes={TextAttributes.BOLD}>{props.value}</text>
     </box>

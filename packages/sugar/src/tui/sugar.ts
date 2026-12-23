@@ -78,12 +78,19 @@ export async function fetchTuiLlama(chain: number): Promise<LlamaSnapshot | unde
   return result.data
 }
 
-export async function loadTuiAnalytics(chain: number, onUpdate: (report: AnalyticsReport) => void, fresh = false): Promise<AnalyticsReport> {
-  const result = await client.request({ kind: 'analytics', chain, fresh }, (message) => {
+type AnalyticsRequest = { promise: Promise<AnalyticsReport>; cancel: () => void }
+
+export function loadTuiAnalytics(chain: number, onUpdate: (report: AnalyticsReport) => void, fresh = false): AnalyticsRequest {
+  const pending = client.request({ kind: 'analytics', chain, fresh }, (message) => {
     if (message.kind === 'analytics-update') onUpdate(message.report)
-  }).promise
-  if (result.kind !== 'analytics') throw new Error('Unexpected Aero analytics response')
-  return result.data
+  })
+  return {
+    promise: pending.promise.then((result) => {
+      if (result.kind !== 'analytics') throw new Error('Unexpected Aero analytics response')
+      return result.data
+    }),
+    cancel: pending.cancel,
+  }
 }
 
 export function stopTuiWorker(): void {
