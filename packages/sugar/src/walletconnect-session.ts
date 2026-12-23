@@ -1,7 +1,7 @@
 import type { Address } from 'viem'
 import { isSupportedChainId } from './config'
 import { normalizeAddress } from './helpers'
-import type { WalletConnectRecord } from './wallet'
+import { cleanPeerName, type WalletConnectRecord } from './wallet'
 
 type SignClientInstance = Awaited<ReturnType<(typeof import('@walletconnect/sign-client'))['SignClient']['init']>>
 type Session = ReturnType<SignClientInstance['session']['getAll']>[number]
@@ -35,6 +35,6 @@ export function walletConnectSessionRecord(
   return {
     version: 2, topic: session.topic, address: selected.address,
     chains: [...new Set(accounts.filter((account) => account.address === selected.address).map((account) => account.chainId))],
-    accounts, peer: session.peer.metadata.name,
+    accounts, peer: cleanPeerName(session.peer.metadata.name),
   }
 }

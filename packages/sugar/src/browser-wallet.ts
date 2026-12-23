@@ -6,6 +6,7 @@ import { getAddress, type Address, type Hex } from 'viem'
 import { isSupportedChainId } from './config'
 import { browserMessageSchema, browserTransactionSchema, type BridgeMessage, type BrowserWalletRecord } from './browser-wallet-protocol'
 import { constantTimeEquals, deleteBrowserWalletRecord, loadBrowserWalletRecord, onWalletChange, saveBrowserWalletRecord } from './wallet'
+import { terminalScalar } from './send'
 import type { UnsignedTransaction } from './types'
 import html from './browser-wallet.html.txt' with { type: 'text' }
 // @ts-expect-error Bun's text loader imports TypeScript source as a string, not as an executable module.
@@ -115,7 +116,11 @@ export function startBrowserWalletBridge(options: BridgeOptions) {
               const request = pending
               pending = undefined
               clearTimeout(request.timer)
-              if (message.kind === 'error') request.reject(message.notSubmitted === true ? new TransactionNotSubmittedError(message.message) : new Error(message.message))
+              if (message.kind === 'error') {
+                // The wallet wrote this text and the CLI prints it.
+                const reason = terminalScalar(message.message)
+                request.reject(message.notSubmitted === true ? new TransactionNotSubmittedError(reason) : new Error(reason))
+              }
               else request.resolve(`0x${message.hash.slice(2)}`)
               return
             }

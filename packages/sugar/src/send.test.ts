@@ -1,7 +1,7 @@
 import { TransactionNotSubmittedError } from './submission-error'
 import { describe, expect, test } from 'bun:test'
 import type { Address, Hex } from 'viem'
-import { isHex, parseTransaction } from 'viem'
+import { isHex, keccak256, parseTransaction } from 'viem'
 import { createExecutionPlan, localMnemonicSigner, renderPlanSummary, sendPlan, withGasMargin, type ExecutionJournal, type PlanJournalStore, type SendPlanOptions } from './send'
 
 const owner: Address = '0x1111111111111111111111111111111111111111'
@@ -119,6 +119,52 @@ test('definite wallet rejection leaves a persisted retryable step without resend
   expect(calls).toBe(3)
 })
 
+describe('plans that never sent anything', () => {
+  const refusing = { address: owner, describe: 'test', send: async () => { throw new TransactionNotSubmittedError('Rejected') } }
+
+  test('a refused first step cancels the plan and leaves the wallet free', async () => {
+    const store = memoryStore()
+    const execution = plan()
+    await expect(sendPlan({ plan: execution, store, signer: refusing, log: () => {} })).rejects.toThrow('Rejected')
+    expect(store.load(execution.id)).toMatchObject({ status: 'cancelled', steps: [{ kind: 'ready' }] })
+    const next = sendPlan({
+      plan: plan(), store, log: () => {},
+      signer: { address: owner, describe: 'test', send: async () => hash },
+      publicClient: { waitForTransactionReceipt: async () => ({ status: 'success', blockNumber: 1n, transactionHash: hash }) },
+    })
+    await expect(next).resolves.toEqual([hash])
+  })
+
+  test('a failed check before the first send cancels the plan too', async () => {
+    const store = memoryStore()
+    const execution = plan()
+    await expect(sendPlan({ plan: execution, store, signer: refusing, log: () => {}, beforeSend: async () => { throw new Error('price moved') } })).rejects.toThrow('price moved')
+    expect(store.load(execution.id)?.status).toBe('cancelled')
+  })
+})
+
+test('a hash known before broadcasting is saved first and a lost reply is not an unknown outcome', async () => {
+  const store = memoryStore()
+  const execution = plan()
+  const during: ExecutionJournal['steps'][] = []
+  let sends = 0
+  const options: SendPlanOptions = {
+    plan: execution, store, log: () => {},
+    signer: { address: owner, describe: 'test', send: async (_transaction, _chainId, onHash) => {
+      sends++
+      during.push(structuredClone(store.load(execution.id)!.steps))
+      onHash?.(hash)
+      during.push(structuredClone(store.load(execution.id)!.steps))
+      throw new Error('connection lost')
+    } },
+    publicClient: { waitForTransactionReceipt: async () => ({ status: 'success', blockNumber: 1n, transactionHash: hash }) },
+  }
+  await expect(sendPlan(options)).rejects.toThrow('may still have been sent')
+  expect(during).toEqual([[{ kind: 'submitting' }], [{ kind: 'submitted', hash }]])
+  await expect(sendPlan(options)).resolves.toEqual([hash])
+  expect(sends).toBe(1)
+})
+
 describe('local signer gas margin', () => {
   type RpcCall = { id?: number | string | null; method?: string; params?: unknown }
   type FakeBlock = {
@@ -211,10 +257,13 @@ describe('local signer gas margin', () => {
     const node = startFakeNode()
     try {
       const signer = localMnemonicSigner(mnemonic, node.url)
-      await signer.send({ from: signer.address, to: target, data: '0x', value: 0n }, 8453)
+      const saved: [Hex, number][] = []
+      const sent = await signer.send({ from: signer.address, to: target, data: '0x', value: 0n }, 8453, (known) => saved.push([known, node.sendRawCalls]))
       expect(node.missed).toEqual([])
       if (node.rawTransaction === undefined) throw new Error('the node recorded no raw transaction')
       expect(parseTransaction(node.rawTransaction).gas).toBe(307_053n)
+      expect(sent).toBe(keccak256(node.rawTransaction))
+      expect(saved).toEqual([[sent, 0]])
     } finally {
       node.stop()
     }

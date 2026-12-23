@@ -30,6 +30,17 @@ describe('WalletConnect account authorization', () => {
     expect(() => walletConnectSessionRecord(mismatch, 8453, alice)).toThrow('does not authorize')
   })
 
+  test('cleans the name the wallet gives itself', () => {
+    const named = (name: string) => {
+      const value = session()
+      value.peer.metadata.name = name
+      return walletConnectSessionRecord(value, 8453).peer
+    }
+    expect(named('\u001b]0;fake\u0007Good\u200b wallet')).toBe(']0;fakeGood wallet')
+    expect(named('\u0000\u202e')).toBe('wallet')
+    expect(named('🦊'.repeat(300))).toBe('🦊'.repeat(120))
+  })
+
   test('honors chain-scoped namespaces and a changed account list', () => {
     const scoped = session()
     scoped.namespaces = { 'eip155:8453': { ...scoped.namespaces.eip155, accounts: [`eip155:8453:${alice}`] } }

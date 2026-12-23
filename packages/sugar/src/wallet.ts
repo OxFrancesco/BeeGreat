@@ -1,9 +1,9 @@
 import { execFileSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { createCipheriv, createDecipheriv, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, unwatchFile, watchFile, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, unwatchFile, watchFile, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { getAddress, type Address } from 'viem'
 import * as Schema from 'effect/Schema'
 import { validateMnemonic } from '@scure/bip39'
@@ -120,10 +120,28 @@ export function walletDir(): string {
   return process.env.SUGAR_WALLET_DIR ?? join(homedir(), '.config', 'sugar-ts')
 }
 
-function ensureDir(): string {
-  const dir = walletDir()
+/** Create a directory only its owner can use. One that already exists is tightened to 0700. */
+export function ensurePrivateDir(dir: string): void {
   mkdirSync(dir, { recursive: true, mode: 0o700 })
-  return dir
+  chmodSync(dir, 0o700)
+}
+
+/** Replace a wallet file with a new 0600 one, so wider permissions on the old file never apply to the new contents. */
+function writePrivateFile(path: string, contents: string): void {
+  ensurePrivateDir(dirname(path))
+  const temporary = `${path}.${randomBytes(8).toString('hex')}.tmp`
+  try {
+    writeFileSync(temporary, contents, { mode: 0o600, flag: 'wx' })
+    renameSync(temporary, path)
+  } catch (cause) {
+    rmSync(temporary, { force: true })
+    throw cause
+  }
+}
+
+/** A wallet's own name, which anyone can choose, without characters a terminal would hide or act on. */
+export function cleanPeerName(name: string): string {
+  return Array.from(name.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, '')).slice(0, 120).join('').trim() || 'wallet'
 }
 
 function security(args: string[]): string {
@@ -151,9 +169,7 @@ export function saveLocalWallet(record: LocalWalletRecord): void {
     security(['add-generic-password', '-U', '-s', KEYCHAIN_SERVICE, '-a', KEYCHAIN_ACCOUNT, '-w', payload])
     return
   }
-  ensureDir()
-  writeFileSync(fallbackPath(), payload, { mode: 0o600 })
-  chmodSync(fallbackPath(), 0o600)
+  writePrivateFile(fallbackPath(), payload)
 }
 
 export function loadLocalWallet(): LocalWalletRecord | undefined {
@@ -196,8 +212,7 @@ function wcPath(): string {
 }
 
 export function saveWalletConnectRecord(record: WalletConnectRecord): void {
-  ensureDir()
-  writeFileSync(wcPath(), JSON.stringify(record, null, 2), { mode: 0o600 })
+  writePrivateFile(wcPath(), JSON.stringify(record, null, 2))
 }
 
 export function loadWalletConnectRecord(): WalletConnectRecord | undefined {
@@ -205,6 +220,7 @@ export function loadWalletConnectRecord(): WalletConnectRecord | undefined {
   try {
     const record = Schema.decodeUnknownSync(walletConnectRecordSchema)(JSON.parse(readFileSync(wcPath(), 'utf8')))
     const identity = { ...record, address: getAddress(record.address), chains: [...record.chains] }
+    if (record.peer !== undefined) identity.peer = cleanPeerName(record.peer)
     if (record.version === 1) return { ...identity, version: 1 }
     return { ...identity, version: 2, accounts: record.accounts.map((account) => ({ ...account, address: getAddress(account.address) })) }
   } catch {
@@ -219,10 +235,7 @@ export function deleteWalletConnectRecord(): boolean {
 }
 
 export function saveBrowserWalletRecord(record: BrowserWalletRecord): void {
-  ensureDir()
-  const path = join(walletDir(), 'browser-wallet.json')
-  writeFileSync(path, JSON.stringify(Schema.decodeUnknownSync(browserWalletRecordSchema)(record)), { mode: 0o600 })
-  chmodSync(path, 0o600)
+  writePrivateFile(join(walletDir(), 'browser-wallet.json'), JSON.stringify(Schema.decodeUnknownSync(browserWalletRecordSchema)(record)))
   walletEvents.emit('change')
 }
 
@@ -269,8 +282,9 @@ export async function promptLine(label: string, hidden = false): Promise<string>
   if (promptActive) throw new Error('another terminal prompt is active')
   promptActive = true
   const wasRaw = stdin.isRaw
-  stdout.write(label)
+  // Raw mode first: until then the terminal echoes what is typed, hidden input included.
   stdin.setRawMode(true)
+  stdout.write(label)
   try {
     return await new Promise<string>((resolve, reject) => {
       let value = ''

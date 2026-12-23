@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { formatCliError, splitSendFlags } from './cli'
@@ -88,6 +88,25 @@ describe('wallet store', () => {
     writeFileSync(join(dir, 'browser-wallet.json'), JSON.stringify({ version: 1, address: 'bad', peer: 'Rabby' }))
     expect(loadBrowserWalletRecord()).toBeUndefined()
     expect(() => saveBrowserWalletRecord({ version: 1, address: ADDRESS, peer: '\u001b[2J' })).toThrow()
+  })
+
+  test('existing wallet files and their directory become private before new contents are written', () => {
+    for (const [name, save] of [
+      ['wallet.enc', () => saveLocalWallet(record)],
+      ['walletconnect-session.json', () => saveWalletConnectRecord({ version: 1, topic: 't', address: ADDRESS, chains: [8453] })],
+      ['browser-wallet.json', () => saveBrowserWalletRecord({ version: 1, address: ADDRESS, peer: 'Rabby' })],
+    ] as const) {
+      const path = join(dir, name)
+      writeFileSync(path, 'old', { mode: 0o644 })
+      chmodSync(dir, 0o755)
+      save()
+      expect([name, statSync(path).mode & 0o777, statSync(dir).mode & 0o777]).toEqual([name, 0o600, 0o700])
+    }
+  })
+
+  test('a stored WalletConnect name cannot reach the terminal with control characters', () => {
+    saveWalletConnectRecord({ version: 1, topic: 't', address: ADDRESS, chains: [8453], peer: 'Phone\u001b[2J\u202e\r\n wallet' })
+    expect(loadWalletConnectRecord()?.peer).toBe('Phone[2J wallet')
   })
 
   test('notices a browser selection removed by another CLI process', async () => {

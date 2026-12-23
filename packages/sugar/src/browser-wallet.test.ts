@@ -113,8 +113,8 @@ describe('loopback browser wallet bridge', () => {
     const result = server.sendTransaction(transaction, 8453)
     await expect(server.sendTransaction(transaction, 8453)).rejects.toThrow('already pending')
     const { id } = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String }))(JSON.parse(await request))
-    client.send(JSON.stringify({ kind: 'error', id, message: 'User rejected the request.' }))
-    await expect(result).rejects.toThrow('User rejected')
+    client.send(JSON.stringify({ kind: 'error', id, message: 'User rejected\u001b[2J the request.' }))
+    await expect(result).rejects.toThrow('User rejected\\u001b[2J the request.')
   })
 
   test('closing a tab rejects an in-flight transaction without replay', async () => {

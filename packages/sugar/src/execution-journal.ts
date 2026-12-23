@@ -1,11 +1,11 @@
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { closeSync, existsSync, fsyncSync, openSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import * as Schema from 'effect/Schema'
 import { flow } from 'effect/Function'
 import { isHex } from 'viem'
 import { normalizeAddress } from './helpers'
 import { createExecutionPlan, executionPlanToJson, type ExecutionJournal, type ExecutionStepState, type PlanJournalStore } from './send'
-import { walletDir } from './wallet'
+import { ensurePrivateDir, walletDir } from './wallet'
 
 const StepSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literals(['ready', 'submitting']) }),
@@ -48,7 +48,35 @@ function rehydrateExecutionJournal(wire: typeof JournalSchema.Type): ExecutionJo
 
 export const decodeExecutionJournal = flow(Schema.decodeUnknownSync(JournalSchema), rehydrateExecutionJournal)
 
+const STOP_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const
+
+/**
+ * Turn `remove` into a release that runs once, however the process ends: called by the owner, on
+ * exit, or on a signal. A signal nobody else handles still ends the process.
+ */
+function releaseOnExit(remove: () => void): () => void {
+  let released = false
+  const release = () => {
+    if (released) return
+    released = true
+    process.off('exit', release)
+    for (const signal of STOP_SIGNALS) process.off(signal, stop)
+    remove()
+  }
+  const stop = (signal: NodeJS.Signals) => {
+    release()
+    if (process.listenerCount(signal) === 0) process.kill(process.pid, signal)
+  }
+  process.once('exit', release)
+  for (const signal of STOP_SIGNALS) process.on(signal, stop)
+  return release
+}
+
 export function createFileJournalStore(directory = join(walletDir(), 'executions')): PlanJournalStore {
+  const prepareDirectory = () => {
+    if (dirname(directory) === walletDir()) ensurePrivateDir(walletDir())
+    ensurePrivateDir(directory)
+  }
   const pathFor = (id: string) => {
     if (!/^[0-9a-f-]{36}$/i.test(id)) throw new Error('Invalid execution id')
     return join(directory, `${id}.json`)
@@ -65,7 +93,7 @@ export function createFileJournalStore(directory = join(walletDir(), 'executions
       .map((name) => load(name.slice(0, -5)))
       .filter((entry): entry is ExecutionJournal => entry !== undefined),
     save: (journal) => {
-      mkdirSync(directory, { recursive: true, mode: 0o700 })
+      prepareDirectory()
       const destination = pathFor(journal.plan.id)
       const temporary = `${destination}.${crypto.randomUUID()}.tmp`
       const fd = openSync(temporary, 'wx', 0o600)
@@ -80,7 +108,7 @@ export function createFileJournalStore(directory = join(walletDir(), 'executions
       try { fsyncSync(directoryFd) } finally { closeSync(directoryFd) }
     },
     acquire: (chainId, sender) => {
-      mkdirSync(directory, { recursive: true, mode: 0o700 })
+      prepareDirectory()
       const path = join(directory, `${chainId}-${normalizeAddress(sender)}.lock`)
       let fd: number
       try {
@@ -96,7 +124,7 @@ export function createFileJournalStore(directory = join(walletDir(), 'executions
         unlinkSync(path)
         throw cause
       }
-      return () => { closeSync(fd); unlinkSync(path) }
+      return releaseOnExit(() => { closeSync(fd); unlinkSync(path) })
     },
   }
 }

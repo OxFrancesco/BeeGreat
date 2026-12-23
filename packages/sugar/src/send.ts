@@ -1,7 +1,7 @@
 import { TransactionNotSubmittedError } from './submission-error'
 import * as Predicate from 'effect/Predicate'
 import type { Address, Hex, TransactionReceipt } from 'viem'
-import { createPublicClient, createWalletClient, defineChain, http } from 'viem'
+import { createPublicClient, createWalletClient, defineChain, http, keccak256 } from 'viem'
 import { mnemonicToAccount } from 'viem/accounts'
 import { getChainSettings, isSupportedChainId } from './config'
 import { normalizeAddress } from './helpers'
@@ -21,7 +21,8 @@ export type PlanStep = { role: 'approval' | 'action'; transaction: UnsignedTrans
 export type PlanSigner = {
   address: Address
   describe: string
-  send: (transaction: UnsignedTransaction, chainId: number) => Promise<Hex>
+  /** Send a transaction. A signer that knows the hash before broadcasting passes it to `onHash` first. */
+  send: (transaction: UnsignedTransaction, chainId: number, onHash?: (hash: Hex) => void) => Promise<Hex>
 }
 
 function asRecord(value: SugarJson): Record<string, SugarJson> {
@@ -180,7 +181,7 @@ export function localMnemonicSigner(mnemonic: string, rpcUrl?: string, options: 
   return {
     address: account.address,
     describe: 'local wallet',
-    send: async (transaction, chainId) => {
+    send: async (transaction, chainId, onHash) => {
       let chain: ReturnType<typeof chainForSettings>
       let client: ReturnType<typeof createWalletClient>
       try {
@@ -212,7 +213,15 @@ export function localMnemonicSigner(mnemonic: string, rpcUrl?: string, options: 
       } catch (cause) {
         throw new TransactionNotSubmittedError('Local transaction signing failed before broadcast', { cause })
       }
-      return client.sendRawTransaction({ serializedTransaction: signed })
+      // The caller saves the hash first, so a lost reply can still be checked on-chain.
+      const hash = keccak256(signed)
+      try {
+        onHash?.(hash)
+      } catch (cause) {
+        throw new TransactionNotSubmittedError('Could not save the transaction hash, so nothing was broadcast', { cause })
+      }
+      await client.sendRawTransaction({ serializedTransaction: signed })
+      return hash
     },
   }
 }
@@ -284,8 +293,12 @@ export type SendPlanOptions = {
   beforeSend?: () => Promise<void>
 }
 
+/**
+ * Send the steps of a reviewed plan that have not gone out yet, one confirmation at a time. A plan
+ * that fails before any step went out is cancelled, so it does not block the wallet.
+ */
 export async function sendPlan(options: SendPlanOptions): Promise<Hex[]> {
-  const { plan, signer, rpcUrl, log = console.log } = options
+  const { plan, signer } = options
   if (normalizeAddress(signer.address) !== plan.sender) throw new Error('Signing wallet differs from plan sender')
   const store = options.store ?? createFileJournalStore()
   const existing = store.load(plan.id)
@@ -299,59 +312,84 @@ export async function sendPlan(options: SendPlanOptions): Promise<Hex[]> {
     if (store.list().some((entry) => entry.plan.id !== plan.id && entry.status === 'active' && entry.plan.chainId === plan.chainId && entry.plan.sender === plan.sender)) {
       throw new Error('Wallet has an unresolved execution; inspect and resume it before starting another plan')
     }
-    const publicClient = options.publicClient
-      ?? createPublicClient({ chain: chainForSettings(plan.chainId, rpcUrl), transport: http() })
-    const hashes: Hex[] = []
     store.save(journal)
-    for (const [index, step] of plan.steps.entries()) {
-      const label = `[${index + 1}/${plan.steps.length}] ${step.role}`
-      let state = journal.steps[index]
-      if (state.kind === 'confirmed') { hashes.push(state.hash); continue }
-      if (state.kind === 'submitting') throw new Error(`Execution outcome unknown for step ${index + 1}; inspect the wallet activity before recovery`)
-      if (state.kind === 'reverted') throw new Error(`Transaction reverted: ${state.hash}`)
-      if (state.kind === 'ready') {
-        if (Date.now() >= plan.expiresAt) throw new Error('Plan expired; cancel unsubmitted steps and build a new plan')
-        await options.beforeSend?.()
-        if (Date.now() >= plan.expiresAt) throw new Error('Plan expired before submission')
-        journal.steps[index] = { kind: 'submitting' }
-        store.save(journal)
-        log(`${label}: sending via ${signer.describe}...`)
-        let hash: Hex
-        try {
-          hash = await signer.send(step.transaction, plan.chainId)
-          if (!/^0x[0-9a-f]{64}$/i.test(hash)) throw new Error('Wallet returned an invalid transaction hash')
-        } catch (cause) {
-          if (cause instanceof TransactionNotSubmittedError) {
-            journal.steps[index] = { kind: 'ready' }
-            store.save(journal)
-            throw cause
-          }
-          throw new Error('Submission outcome unknown; this execution is blocked until reconciled', { cause })
-        }
-        state = { kind: 'submitted', hash }
-        journal.steps[index] = state
+    try {
+      return await sendSteps(options, store, journal)
+    } catch (cause) {
+      if (journal.status === 'active' && journal.steps.every((step) => step.kind === 'ready')) {
+        journal.status = 'cancelled'
         store.save(journal)
       }
-      const hash = state.hash
-      log(`${label}: ${hash} (waiting for confirmation)`)
-      let receipt
-      try {
-        receipt = await publicClient.waitForTransactionReceipt({ hash })
-      } catch (cause) {
-        throw new Error(`Execution outcome unknown; resume ${plan.id} to check ${hash} without resending`, { cause })
-      }
-      if (receipt.transactionHash.toLowerCase() !== hash.toLowerCase()) throw new Error('Receipt belongs to a replacement transaction; review the replacement before recovery')
-      journal.steps[index] = { kind: receipt.status === 'success' ? 'confirmed' : 'reverted', hash }
-      if (receipt.status !== 'success') journal.status = 'failed'
-      store.save(journal)
-      if (receipt.status !== 'success') throw new Error(`${label} reverted on-chain: ${hash}`)
-      hashes.push(hash)
-      log(`${label}: confirmed in block ${receipt.blockNumber}`)
+      throw cause
     }
-    journal.status = 'complete'
-    store.save(journal)
-    return hashes
   } finally {
     release()
   }
+}
+
+export function reconcileHint(id: string, index: number): string {
+  return `check the wallet activity, then run aero executions reconcile --id ${id} --step ${index + 1} with --hash <0x...> or --not-sent`
+}
+
+async function sendSteps(options: SendPlanOptions, store: PlanJournalStore, journal: ExecutionJournal): Promise<Hex[]> {
+  const { plan, signer, rpcUrl, log = console.log } = options
+  const publicClient = options.publicClient
+    ?? createPublicClient({ chain: chainForSettings(plan.chainId, rpcUrl), transport: http() })
+  const hashes: Hex[] = []
+  const setStep = (index: number, state: ExecutionStepState) => {
+    const before = journal.steps[index]
+    journal.steps[index] = state
+    try { store.save(journal) } catch (cause) {
+      // What is on disk stays true: this step has not gone further than before.
+      journal.steps[index] = before
+      throw cause
+    }
+  }
+  for (const [index, step] of plan.steps.entries()) {
+    const label = `[${index + 1}/${plan.steps.length}] ${step.role}`
+    let state = journal.steps[index]
+    if (state.kind === 'confirmed') { hashes.push(state.hash); continue }
+    if (state.kind === 'submitting') throw new Error(`Execution outcome unknown for step ${index + 1}; ${reconcileHint(plan.id, index)}`)
+    if (state.kind === 'reverted') throw new Error(`Transaction reverted: ${state.hash}`)
+    if (state.kind === 'ready') {
+      if (Date.now() >= plan.expiresAt) throw new Error('Plan expired; cancel unsubmitted steps and build a new plan')
+      await options.beforeSend?.()
+      if (Date.now() >= plan.expiresAt) throw new Error('Plan expired before submission')
+      setStep(index, { kind: 'submitting' })
+      log(`${label}: sending via ${signer.describe}...`)
+      let hash: Hex
+      try {
+        hash = await signer.send(step.transaction, plan.chainId, (known) => setStep(index, { kind: 'submitted', hash: known }))
+        if (!/^0x[0-9a-f]{64}$/i.test(hash)) throw new Error('Wallet returned an invalid transaction hash')
+      } catch (cause) {
+        const reached = journal.steps[index]
+        if (reached.kind === 'submitted') throw new Error(`The RPC did not accept ${reached.hash}. It may still have been sent; run aero executions resume --id ${plan.id}`, { cause })
+        if (cause instanceof TransactionNotSubmittedError) {
+          setStep(index, { kind: 'ready' })
+          throw cause
+        }
+        throw new Error(`Submission outcome unknown; ${reconcileHint(plan.id, index)}`, { cause })
+      }
+      state = { kind: 'submitted', hash }
+      setStep(index, state)
+    }
+    const hash = state.hash
+    log(`${label}: ${hash} (waiting for confirmation)`)
+    let receipt
+    try {
+      receipt = await publicClient.waitForTransactionReceipt({ hash })
+    } catch (cause) {
+      throw new Error(`Execution outcome unknown; resume ${plan.id} to check ${hash} without resending`, { cause })
+    }
+    if (receipt.transactionHash.toLowerCase() !== hash.toLowerCase()) throw new Error('Receipt belongs to a replacement transaction; review the replacement before recovery')
+    journal.steps[index] = { kind: receipt.status === 'success' ? 'confirmed' : 'reverted', hash }
+    if (receipt.status !== 'success') journal.status = 'failed'
+    store.save(journal)
+    if (receipt.status !== 'success') throw new Error(`${label} reverted on-chain: ${hash}`)
+    hashes.push(hash)
+    log(`${label}: confirmed in block ${receipt.blockNumber}`)
+  }
+  journal.status = 'complete'
+  store.save(journal)
+  return hashes
 }
