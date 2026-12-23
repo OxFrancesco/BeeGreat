@@ -274,7 +274,7 @@ A dithered dashboard for ve(3,3) health. Charts use a Bayer 8×8 ordered
 dither (dither-kit fills: gradient, hatched, dotted, solid) plus braille
 sub-pixel line charts (2×4 dots per cell for Dune-smooth curves), donuts,
 calendar heatmaps, waterfalls, and scatter maps. Reports cache per session
-(stale-while-revalidate, 60s); ctrl+r forces a cold reload.
+(for up to 60 seconds); ctrl+r loads everything again.
 
 Every panel is tagged with its source (Sugar · Dune · DefiLlama):
 
@@ -289,7 +289,7 @@ Sugar and DefiLlama work without a key.
                TVL-mix donut, 16-week activity heatmap
   2 flywheel   RPV ($ / 10k ve voted), bribe ROI, epoch waterfall
                (fees + bribes - emissions), three-doors on the same $10k
-  3 trade      ranked pools (o picks the sort: TVL, volume, fees, efficiency, RPV),
+  3 trade      ranked pools (o picks the sort: TVL, volume, fees, turnover, RPV),
                liquidity map (turnover x TVL scatter), weekly volume
   4 token      locked-vs-liquid supply donut, real yield, P/S and P/F
   5 arena      Aerodrome vs Uniswap vs Pancake from Dune dex.trades
