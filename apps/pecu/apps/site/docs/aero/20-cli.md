@@ -35,7 +35,7 @@ Commands take the form `aero <command> [subcommand] [flags]`.
 
 Every flag and default is listed in the [CLI reference](/docs/aero/cli-reference).
 
-Flags take a value as `--name value` or `--name=value`. Boolean flags take no value, for example `--use-decimals`. A boolean that is on by default appears as `--no-<name>`, for example `--no-collect` on `aero withdraw`.
+Flags take a value as `--name value` or `--name=value`. Numeric flags also take a negative number after a space, for example `--tick-lower -196000`. Boolean flags take no value, for example `--use-decimals`. A boolean that is on by default appears as `--no-<name>`, for example `--no-collect` on `aero withdraw`.
 
 ## Help
 
@@ -70,7 +70,7 @@ aero pools --token0 USDC --token1 AERO --full --limit 3 > pools.json
 
 Transaction commands behave in one of two ways:
 
-- With a connected wallet that matches `--wallet`, and without `--dry-run`, Aero prints the chain, the sender and a plan summary, asks "Sign and broadcast?", then prints one progress line per step and a final JSON result with the transaction hashes.
+- With a connected wallet that matches `--wallet`, and without `--dry-run`, Aero prints the chain, the sender and a plan summary to stderr, asks "Sign and broadcast?", then prints one progress line per step to stderr and writes the final JSON result with the transaction hashes to stdout.
 - With `--dry-run`, or with a `--wallet` address that is not the connected wallet, Aero prints the unsigned plan as JSON. Without any connected wallet you must pass `--wallet`. Hints about connecting a wallet go to stderr, so stdout stays valid JSON.
 
 The `index` subcommands and `executions list` also print JSON. Wallet commands and guides print plain text. There is no flag that switches the CLI between JSON and readable output. The [TUI](/docs/aero/tui) shows readable results and switches to JSON with `j`.
@@ -108,7 +108,7 @@ Token flags such as `--from-token`, `--to-token`, `--token0` and `--token1` acce
 - In a script or pipe there is no picker. The command fails and lists up to five of the closest tokens with their addresses.
 - `aero swap` and `aero quote` ask for a missing `--from-token` or `--to-token` in a terminal.
 
-Amounts on Aerodrome commands are raw integer units unless you pass `--use-decimals`. With it, `--amount 0.1` on ETH means 0.1 ETH. Stock and index amounts are always human decimals.
+Amounts on Aerodrome commands are raw integer units unless you pass `--use-decimals`. With it, `--amount 0.1` on ETH means 0.1 ETH. Invalid or negative amounts fail before Aero reads the chain. Stock and index amounts are always human decimals.
 
 ## Shell completions
 

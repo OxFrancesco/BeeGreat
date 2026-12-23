@@ -115,7 +115,7 @@ aero epochs --lp 0xPOOL --limit 5
 
 ## Transactions
 
-Every command here builds a plan with approvals first and the action last. Each also takes the [common flags](#common-flags) `--chain`, `--wallet`, `--yes` and `--dry-run`.
+Every command here builds a plan with approvals first and the action last. Each also takes the [common flags](#common-flags) `--chain`, `--wallet`, `--yes` and `--dry-run`. Invalid or negative amounts fail before Aero reads the chain.
 
 ### aero swap
 
@@ -157,7 +157,7 @@ Add liquidity to a pool, or create a pool from a token pair.
 | `--deadline-minutes` | no | `30` | Transaction deadline in minutes |
 | `--use-decimals` | no | off | Read amounts as human units |
 
-Use either `--pool` or the new-pool form with `--token0`, `--token1` and `--pool-type`. Combining them fails. A new CL pool also needs `--tick-spacing`, and `--tick-spacing` is rejected for other types. On an existing basic pool, pass one amount and Aero quotes the other side. A new basic pool needs both amounts. CL range flags are rejected on basic pools.
+Use either `--pool` or the new-pool form with `--token0`, `--token1` and `--pool-type`. Combining them fails. A new CL pool also needs `--tick-spacing`, and `--tick-spacing` is rejected for other types. On an existing basic pool, pass one amount and Aero quotes the other side. A new basic pool needs both amounts. CL range flags are rejected on basic pools. Negative ticks can follow a flag with a space, for example `--tick-lower -196000`. Invalid or negative amounts and inverted tick or price ranges fail before any chain read.
 
 ```sh
 aero deposit --pool 0xPOOL --amount0 100 --use-decimals --dry-run

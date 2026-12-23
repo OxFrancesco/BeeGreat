@@ -31,12 +31,12 @@ Approvals cover the exact amount the plan spends, not an unlimited allowance. A 
 
 With a connected wallet that matches `--wallet`, a transaction command runs like this:
 
-1. Aero prints the chain id, the sender and a summary. The first line names the action and the number of transactions, and says "approvals first" when there is more than one.
-2. The summary adds lines for the action. A swap shows the amounts, both asset addresses, the minimum output with its slippage and the price impact. A deposit or withdrawal shows the pool, both asset addresses and the amounts. Stock trades list each leg with its minimum output.
+1. Aero prints the chain id, the sender and a summary to stderr. The first line names the action and the number of transactions, and says "approvals first" when there is more than one.
+2. The summary adds lines for the action. A swap shows the amounts, both asset addresses, the minimum output with its slippage and the price impact. A deposit shows the pool, both asset addresses, the amounts, the tick range on CL pools and the slippage. A withdrawal shows the pool, both asset addresses, the amounts, the slippage, whether it collects fees on CL pools, and any unwrap or burn choice. `claim-fees` shows burn and unwrap choices, `unstake` shows the LP amount for a partial basic-pool unstake, and stock trades list each leg with its minimum output and both asset addresses.
 3. Aero asks "Sign and broadcast?" once for the whole plan. Answer no and nothing is sent.
 4. A local wallet asks for its passphrase. A browser or WalletConnect wallet asks you to approve each transaction in the wallet.
-5. Steps go out one at a time. Aero waits for each receipt before sending the next and prints a line per step, such as `[1/2] approval: sending via local wallet...` and `confirmed in block` with the block number.
-6. When every step is confirmed, Aero prints `{"status": "sent", "chain": ..., "wallet": ..., "hashes": [...]}`.
+5. Steps go out one at a time. Aero waits for each receipt before sending the next and prints a line per step to stderr, such as `[1/2] approval: sending via local wallet...` and `confirmed in block` with the block number.
+6. When every step is confirmed, Aero prints `{"status": "sent", "chain": ..., "wallet": ..., "hashes": [...]}` to stdout.
 
 A plan expires 10 minutes after it is built. If you leave the prompt open longer, Aero refuses to send and you run the command again for a fresh plan.
 
@@ -109,7 +109,7 @@ Prints every saved execution with its id, chain, sender, status and each step's 
 aero executions resume --id PLAN_ID
 ```
 
-Resume shows the steps and asks you to confirm, then signs with the active wallet, which must be the plan's sender. For each step it skips `confirmed`, waits for the receipt of `submitted` without resending, and sends `ready` steps while the plan is less than 10 minutes old. It refuses a `submitting` step, a `reverted` step, and executions that are `failed` or `cancelled`. It prints `{"status": "complete", "hashes": [...]}` when done. Resume needs a terminal for its prompt.
+Resume prints the steps to stderr and asks you to confirm, then signs with the active wallet, which must be the plan's sender. For each step it skips `confirmed`, waits for the receipt of `submitted` without resending, and sends `ready` steps while the plan is less than 10 minutes old. It refuses a `submitting` step, a `reverted` step, and executions that are `failed` or `cancelled`. Progress goes to stderr, and `{"status": "complete", "hashes": [...]}` goes to stdout when done. Resume needs a terminal for its prompt.
 
 ALM phases cannot be resumed here. Use [ALM recovery](/docs/aero/alm#recovery).
 
@@ -128,7 +128,7 @@ aero executions reconcile --id PLAN_ID --step 1 --hash 0x...
 aero executions reconcile --id PLAN_ID --step 1 --not-sent
 ```
 
-Reconcile updates a `submitting` or `submitted` step in an `active` execution, based on what you verified in your wallet or on a block explorer. Step numbers start at 1. Pass either `--hash` or `--not-sent`, never both. Aero prints the chain, sender and step transaction, asks you to confirm in an interactive terminal, then takes the wallet lock and aborts if the execution changed while you were deciding.
+Reconcile updates a `submitting` or `submitted` step in an `active` execution, based on what you verified in your wallet or on a block explorer. Step numbers start at 1. Pass either `--hash` or `--not-sent`, never both. Aero prints the chain, sender and step transaction to stderr, asks you to confirm in an interactive terminal, then takes the wallet lock and aborts if the execution changed while you were deciding.
 
 - With `--hash`, Aero checks that the value is a 32-byte `0x` hash and is not already recorded on another step. It looks up the transaction on the RPC and warns if the RPC does not know it or if its sender, target, value or data differs from the step. After you confirm, Aero records the step as `submitted` with that hash so `aero executions resume` can check its receipt.
 - With `--not-sent`, Aero checks the RPC when the step already has a recorded hash and refuses if the network knows that transaction. Otherwise it warns that resuming a sent step can send it twice, asks you to confirm, and resets the step to `ready` so you can run `aero executions resume` or `aero executions cancel`.

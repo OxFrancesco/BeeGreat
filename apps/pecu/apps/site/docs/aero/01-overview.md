@@ -24,7 +24,7 @@ The SDK is a TypeScript port of the Velodrome Python Sugar SDK. It uses Viem to 
 
 Read methods return typed data. Write methods return an ordered list of unsigned transactions shaped `{ from, to, data, value }`, with any approvals before the final action. The SDK has no private key input and never broadcasts anything. You sign and send the list yourself, in order.
 
-Signing lives in the CLI wallet flow. The `aero` CLI and TUI can sign with a browser wallet, a WalletConnect wallet or an encrypted local wallet, and they show a summary and ask before each step. See [Wallets](/docs/aero/wallets) and [Transactions](/docs/aero/transactions).
+Signing lives in the CLI wallet flow. The `aero` CLI and TUI can sign with a browser wallet, a WalletConnect wallet or an encrypted local wallet. They show a plan summary and ask once per plan, and browser or WalletConnect wallets ask you to approve each transaction. See [Wallets](/docs/aero/wallets) and [Transactions](/docs/aero/transactions).
 
 ## Supported chains
 
