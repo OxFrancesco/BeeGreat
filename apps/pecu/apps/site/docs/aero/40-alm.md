@@ -96,7 +96,7 @@ The config is JSON at `alm.json` in the wallet directory, so `~/.config/sugar-ts
 | `maxRebalancesPerDay` | `4` | Most rebalance attempts in any 24 hours, at least 1 |
 | `slippage` | `0.01` | Deposit and withdraw tolerance, above 0 and at most 0.5 |
 | `swapSlippage` | `0.005` | Swap tolerance, above 0 and at most 0.5 |
-| `twapSeconds` | `300` | TWAP window in seconds |
+| `twapSeconds` | `300` | TWAP window in seconds, from 1 to 4294967295 |
 | `maxTwapDeviationTicks` | `50` | Largest allowed gap between spot and TWAP tick |
 | `compound` | `true` | Reinvest gauge emissions into the position |
 | `minCompoundEmissionsDecimal` | `1` | Emissions, in whole tokens, needed before compounding, at least 0 |

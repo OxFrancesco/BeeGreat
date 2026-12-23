@@ -91,7 +91,7 @@ Before the first send, Aero saves the plan as `executions/<id>.json` in the wall
 
 An execution is `active`, `complete`, `failed` after a revert, or `cancelled`.
 
-While an execution for a wallet and chain is `active`, Aero refuses to start another plan for that wallet on that chain with "Wallet has an unresolved execution; inspect and resume it before starting another plan". If a plan fails before any step goes out, with every step still `ready`, Aero marks the execution `cancelled` automatically so it does not block the wallet. A lock file, `<chainId>-<address>.lock` in the same directory, stops two Aero processes from sending for the same wallet at once. Aero releases the lock on exit and on `SIGINT`, `SIGTERM` and `SIGHUP`.
+While an execution for a wallet and chain is `active`, Aero refuses to start another plan for that wallet on that chain with "Wallet has an unresolved execution; inspect and resume it before starting another plan". If a plan fails before any step goes out, with every step still `ready`, Aero marks the execution `cancelled` automatically so it does not block the wallet. The exception is a saved plan you resume when Aero cannot reach your browser or WalletConnect wallet. That plan stays `active`, so you can reconnect and resume it again. A lock file, `<chainId>-<address>.lock` in the same directory, stops two Aero processes from sending for the same wallet at once. Aero releases the lock on exit and on `SIGINT`, `SIGTERM` and `SIGHUP`.
 
 ## Executions commands
 
