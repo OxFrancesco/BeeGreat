@@ -35,6 +35,7 @@
   },
   "dependencies": {
     "@effect/platform-bun": "4.0.0-rc.115",
+    "@effect/platform-node-shared": "4.0.0-rc.115",
     "@opentui/core": "0.5.1",
     "@opentui/react": "0.5.1",
     "@scure/bip39": "1.6.0",
