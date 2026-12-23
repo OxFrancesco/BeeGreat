@@ -13,6 +13,15 @@ export type PlanSimulation =
   | { outcome: 'revert'; step: number; role: PlanStep['role']; reason: string }
   | { outcome: 'unsupported'; reason: string }
 
+/** Whether the node said it has no such method. An outage or a bad answer must not count as that. */
+export function isMissingMethod(cause: unknown): boolean {
+  for (let error = cause; error instanceof Error; error = error.cause) {
+    if ('code' in error && (error.code === -32601 || error.code === -32004)) return true
+    if (/method .*(not found|does not exist|is not available|not supported)/i.test(error.message)) return true
+  }
+  return false
+}
+
 export async function simulatePlan(client: PublicClient, account: Address, steps: PlanStep[]): Promise<PlanSimulation> {
   let results: Array<{ status: string; error?: { message?: string }; gasUsed: bigint }>
   try {
@@ -25,7 +34,7 @@ export async function simulatePlan(client: PublicClient, account: Address, steps
     results = simulated.results as typeof results
   } catch (cause) {
     const message = cause instanceof Error ? cause.message : String(cause)
-    if (/method|support|not found|not available|unknown/i.test(message)) {
+    if (isMissingMethod(cause)) {
       return { outcome: 'unsupported', reason: `RPC does not support eth_simulateV1: ${message.split('\n')[0]}` }
     }
     return { outcome: 'revert', step: 0, role: steps[0]?.role ?? 'action', reason: message.split('\n')[0] }

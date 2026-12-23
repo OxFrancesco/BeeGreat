@@ -579,7 +579,8 @@ export class AlmEngine {
     }
 
     if (!this.executing) {
-      const intent = `compound:${position.emissionsEarned}`
+      // Emissions grow on every pass, so the amount can't be part of what was already reported.
+      const intent = 'compound'
       this.log(`[${position.pool.symbol}] DRY-RUN would compound ${earnedDecimal.toFixed(4)} ${emissionsToken.symbol} into the position`)
       if (runtime.lastReportedIntent === intent) return
       runtime.lastReportedIntent = intent
