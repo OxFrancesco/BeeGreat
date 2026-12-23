@@ -40,7 +40,7 @@ export const runReadAction = Effect.fn('AeroCli.runReadAction')(function* (
 })
 
 export const resolveSigner = Effect.fn('AeroCli.resolveSigner')(function* () {
-  const external = externalWalletSigner(console.log)
+  const external = externalWalletSigner(console.error)
   if (external) return external
   const local = loadLocalWallet()
   if (!local) throw new Error('no wallet configured; run: aero wallet connect or aero wallet create')
@@ -85,7 +85,8 @@ export const runTxAction = Effect.fn('AeroCli.runTxAction')(function* (
     return
   }
   const plan = createExecutionPlan({ steps, chainId: Number(withWallet.chain), sender: active.address })
-  yield* Console.log(`Chain ${plan.chainId}, sender ${plan.sender}\n${renderPlanSummary(action, result, steps)}`)
+  // Only JSON goes to stdout, so the result can be piped.
+  yield* Console.error(`Chain ${plan.chainId}, sender ${plan.sender}\n${renderPlanSummary(action, result, steps, withWallet)}`)
   if (!options.yes) {
     if (!process.stdin.isTTY) throw new Error('no TTY for the confirmation prompt; pass --yes or --dry-run')
     const confirmed = yield* Prompt.Confirm({ message: 'Sign and broadcast?' })
@@ -96,6 +97,6 @@ export const runTxAction = Effect.fn('AeroCli.runTxAction')(function* (
   }
   const chainId = Number(withWallet.chain)
   const signer = yield* resolveSigner()
-  const hashes = yield* fromPromise(() => sendPlan({ plan, signer, log: console.log }))
+  const hashes = yield* fromPromise(() => sendPlan({ plan, signer, log: console.error }))
   yield* printJson({ status: 'sent', chain: chainId, wallet: signer.address, hashes })
 })

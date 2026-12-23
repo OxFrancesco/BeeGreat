@@ -1,3 +1,5 @@
+import { requestParameters } from '../action-schema'
+import { SUGAR_ACTIONS } from '../contracts'
 import { stocksCommand, indexCommand } from './stock-commands'
 import * as BunRuntime from '@effect/platform-bun/BunRuntime'
 import * as BunServices from '@effect/platform-bun/BunServices'
@@ -37,8 +39,27 @@ export const rootCommand = Command.make('aero').pipe(
  * rejects with plain objects, not Errors). The explicit exit prevents the
  * WalletConnect relay socket from keeping the process alive.
  */
+const NUMERIC_FLAGS = new Set(SUGAR_ACTIONS.flatMap((action) => requestParameters(action))
+  .filter((spec) => spec.kind === 'number' || spec.kind === 'integer')
+  .map((spec) => `--${spec.name.replaceAll('_', '-')}`))
+
+/** Joins `--tick-lower -100` into `--tick-lower=-100`, so a negative number isn't read as flags. */
+export function joinNegativeNumbers(argv: readonly string[]): string[] {
+  const joined: string[] = []
+  for (let index = 0; index < argv.length; index += 1) {
+    const flag = argv[index]!
+    if (flag === '--') return [...joined, ...argv.slice(index)]
+    const value = argv[index + 1]
+    if (NUMERIC_FLAGS.has(flag) && value !== undefined && /^-\d/.test(value)) {
+      joined.push(`${flag}=${value}`)
+      index += 1
+    } else joined.push(flag)
+  }
+  return joined
+}
+
 export function runAeroCliMain(): void {
-  const program = Command.run(rootCommand, { version: CLI_VERSION }).pipe(
+  const program = Command.runWith(rootCommand, { version: CLI_VERSION })(joinNegativeNumbers(process.argv.slice(2))).pipe(
     Effect.provide(BunServices.layer),
     Effect.catchCauseIf(
       (cause) => !Cause.hasInterrupts(cause),

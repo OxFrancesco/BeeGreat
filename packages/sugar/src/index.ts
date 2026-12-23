@@ -164,7 +164,21 @@ export function validateSugarRequest<T>(
   ) {
     throw new Error(`${action} requires pool or position`)
   }
+  if (action !== 'stock_buy' && action !== 'stock_sell') {
+    for (const name of ['amount', 'amount0', 'amount1']) {
+      const amount = output[name]
+      if (amount !== undefined && !/^(0x[0-9a-f]+|(\d+\.?\d*|\.\d+)(e[+-]?\d+)?)$/i.test(String(amount).trim())) {
+        throw new Error(`${name} must be a number that is not negative`)
+      }
+    }
+  }
   if (action === 'deposit') {
+    if (Predicate.isNumber(output.tick_lower) && Predicate.isNumber(output.tick_upper) && output.tick_lower >= output.tick_upper) {
+      throw new Error('tick_lower must be below tick_upper')
+    }
+    if (Predicate.isNumber(output.price_lower) && Predicate.isNumber(output.price_upper) && output.price_lower >= output.price_upper) {
+      throw new Error('price_lower must be below price_upper')
+    }
     const creationFields = ['token0', 'token1', 'pool_type', 'tick_spacing']
     if (output.pool !== undefined && creationFields.some((name) => output[name] !== undefined)) {
       throw new Error('deposit pool cannot be combined with token0, token1, pool_type, or tick_spacing')

@@ -7,7 +7,7 @@ import { getChainSettings, isSupportedChainId } from './config'
 import { normalizeAddress } from './helpers'
 import { createFileJournalStore } from './execution-journal'
 import { parseMnemonic } from './wallet'
-import type { SugarTxAction } from './contracts'
+import type { SugarParameters, SugarTxAction } from './contracts'
 import type { SugarJson, UnsignedTransaction } from './types'
 
 /**
@@ -67,7 +67,10 @@ const summaryLine = (label: string, value: SugarJson | undefined): string[] =>
   value === undefined || value === null ? [] : [`  ${label}: ${terminalScalar(Predicate.isObject(value) ? JSON.stringify(value) : value)}`]
 
 /** Human summary shown before the confirm prompt. */
-export function renderPlanSummary(action: SugarTxAction, result: SugarJson, steps: PlanStep[]): string {
+/** What a person reads before signing. `parameters` adds the choices the result does not repeat. */
+export function renderPlanSummary(action: SugarTxAction, result: SugarJson, steps: PlanStep[], parameters: SugarParameters = {}): string {
+  const slippage = summaryLine('slippage', parameters.slippage ?? 0.01)
+  const unwrap = summaryLine('unwrap native', parameters.unwrap_native === true ? 'yes' : undefined)
   const record = asRecord(result)
   const lines: string[] = [`Plan: ${action.replaceAll('_', '-')} (${steps.length} transaction${steps.length === 1 ? '' : 's'}${steps.length > 1 ? ', approvals first' : ''})`]
   if (action === 'index_rebalance') lines.push(...summaryLine('Portfolio value in USDC', record.total_usdc), ...summaryLine('Add USDC', record.cash_contribution))
@@ -82,6 +85,7 @@ export function renderPlanSummary(action: SugarTxAction, result: SugarJson, step
     for (const item of record.trades) {
       const trade = asRecord(item)
       lines.push(`  ${terminalScalar(trade.amount)} ${terminalScalar(trade.from)} -> ${terminalScalar(trade.expected)} ${terminalScalar(trade.to)}, minimum ${terminalScalar(trade.minimum)}`)
+      lines.push(`    from ${terminalScalar(trade.from_address)} to ${terminalScalar(trade.to_address)}`)
     }
     if (record.trades.length === 0) lines.push('  Already balanced. No transactions needed.')
     else lines.push('  All trades execute together. A failed trade reverts the basket.')
@@ -107,6 +111,8 @@ export function renderPlanSummary(action: SugarTxAction, result: SugarJson, step
       ...summaryLine('token1 asset', pool.token1_address),
       ...summaryLine('amount0', `${deposit.amount0_decimal} ${pool.token0}`),
       ...summaryLine('amount1', `${deposit.amount1_decimal} ${pool.token1}`),
+      ...summaryLine('tick range', deposit.tick_lower === null || deposit.tick_lower === undefined ? undefined : `${deposit.tick_lower} to ${deposit.tick_upper}`),
+      ...slippage,
       ...summaryLine('creates pool', deposit.creates_pool === true ? 'yes' : undefined),
     )
   }
@@ -119,6 +125,9 @@ export function renderPlanSummary(action: SugarTxAction, result: SugarJson, step
       ...summaryLine('token1 asset', pool.token1_address),
       ...summaryLine('amount0', `${withdrawal.amount0_decimal} ${pool.token0}`),
       ...summaryLine('amount1', `${withdrawal.amount1_decimal} ${pool.token1}`),
+      ...slippage,
+      ...summaryLine('collect fees', pool.is_cl === true ? (parameters.collect === false ? 'no' : 'yes') : undefined),
+      ...unwrap,
       ...summaryLine('burn', withdrawal.burn === true ? 'yes' : undefined),
     )
   }
@@ -136,6 +145,8 @@ export function renderPlanSummary(action: SugarTxAction, result: SugarJson, step
       ...summaryLine('position', position.id),
       ...summaryLine('pool', pool?.symbol),
     )
+    if (action === 'unstake' && pool?.is_cl !== true && parameters.amount !== undefined) lines.push(...summaryLine('amount', `${parameters.amount} LP units`))
+    if (action === 'claim_fees') lines.push(...summaryLine('burn', parameters.burn === true ? 'yes' : undefined), ...unwrap)
   }
   return lines.join('\n')
 }

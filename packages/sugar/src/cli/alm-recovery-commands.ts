@@ -40,7 +40,7 @@ const recover = Effect.fn('AeroCli.almRecover')(function* (id: string) {
   const { cycle, store, client } = recoveryContext(id)
   const journals = yield* withoutUrls(() => reconcileAlmCycle(cycle, store, client))
   yield* Console.log(JSON.stringify({ cycle, executions: journals.map(({ plan, status, steps }) => ({ id: plan.id, status, steps })) }, null, 2))
-  yield* Console.log('Receipts checked without signing. Repair any partial position manually, then use aero alm resolve --id <id> --note <verified outcome>. Unknown submissions must be reconciled first.')
+  yield* Console.error('Receipts checked without signing. Repair any partial position manually, then use aero alm resolve --id <id> --note <verified outcome>. Unknown submissions must be reconciled first.')
 })
 
 export const almRecoverCommand = Command.make('recover', { id: Flag.String('id') }, ({ id }) => withAlmStateLock(() => recover(id)))

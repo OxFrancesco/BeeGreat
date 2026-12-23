@@ -113,7 +113,7 @@ async function findTransaction(chainId: number, hash: Hex): Promise<ChainTransac
   }
 }
 
-const fileTools = (): ExecutionTools => ({ store: createFileJournalStore(), confirm: confirmPrompt, log: console.log })
+const fileTools = (): ExecutionTools => ({ store: createFileJournalStore(), confirm: confirmPrompt, log: console.error })
 
 const list = Command.make('list', {}, Effect.fn(function* () {
   const entries = createFileJournalStore().list().map(({ plan, status, steps }) => ({
@@ -129,7 +129,7 @@ const resume = Command.make('resume', { id: Flag.String('id') }, Effect.fn(funct
   if (Object.values(loadAlmState()).some((state) => state.cycle?.phases.some((phase) => phase.executionId === id))) {
     throw new Error('ALM phases cannot be resumed independently; use aero alm recover and manually repair the cycle')
   }
-  yield* Console.log(`Chain ${entry.plan.chainId}, sender ${entry.plan.sender}\n${JSON.stringify(entry.steps, null, 2)}`)
+  yield* Console.error(`Chain ${entry.plan.chainId}, sender ${entry.plan.sender}\n${JSON.stringify(entry.steps, null, 2)}`)
   if (!(yield* fromPromise(() => confirmPrompt('Reconcile receipts and continue unsubmitted steps of this reviewed plan?')))) return
   const signer = yield* resolveSigner()
   const hashes = yield* fromPromise(() => sendPlan({ plan: entry.plan, signer, store }))

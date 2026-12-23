@@ -168,8 +168,9 @@ bun run --cwd packages/sugar cli -- quote --chain 1135 \
   --from-token ETH --to-token USDT --amount 0.001 --use-decimals
 ```
 
-The `sugar-ts` package bin exposes that entrypoint to workspace consumers
-(`aero` is an alias). The SDK layer only returns JSON reads and unsigned
+The `sugar-ts` package bin is an alias of `aero`: with a wallet connected it
+signs after a confirmation, so scripts that want an unsigned plan pass
+`--dry-run`. The SDK layer only returns JSON reads and unsigned
 transactions; signing lives exclusively in the CLI wallet flow below.
 
 ### Analytics TUI (`aero tui`)
@@ -228,7 +229,7 @@ typed subcommand with described flags (`aero <command> --help`), any command
 can be filled in interactively with `--wizard`, shell completions are
 generated with `aero --completions zsh|bash|fish`, and `aero guide <topic>`
 prints in-terminal walkthroughs (getting-started, wallet, swap, liquidity,
-staking, rewards, venft, alm, chains, completions).
+staking, rewards, venft, alm, analytics, chains, completions).
 
 Every action's parameters are described once, in `src/action-schema.ts`.
 The CLI flags and help, the TUI forms, the headless `sugar-ts` flag
@@ -298,8 +299,8 @@ activity and run `aero executions reconcile --id <id> --step <n>` with
 
 Wallet security: browser and WalletConnect wallets sign in-app, so no key material ever
 reaches the CLI. Local wallets keep the mnemonic sealed with scrypt +
-AES-256-GCM; the ciphertext lives in the macOS Keychain (generic password,
-iCloud Keychain syncable) with a `0600` file fallback elsewhere, and the
+AES-256-GCM; the ciphertext lives in the macOS login Keychain, which does
+not sync to other devices, with a `0600` file fallback elsewhere, and the
 plaintext mnemonic is shown once at creation and never written to disk.
 Environment: `WALLETCONNECT_PROJECT_ID` (optional override of the built-in
 public Reown project id), `SUGAR_WALLET_PASSPHRASE` (non-interactive local

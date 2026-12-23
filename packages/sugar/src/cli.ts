@@ -22,11 +22,10 @@ you cannot afford to lose.
 
 Actions: ${SUGAR_ACTIONS.map((action) => action.replaceAll('_', '-')).join(', ')}
 
-This headless entrypoint always prints JSON (transaction actions print an
-unsigned plan). For the interactive wallet-connected experience use the
-\`aero\` binary: subcommand help (aero <action> --help), guided input
-(aero <action> --wizard), guides (aero guide), and shell completions
-(aero --completions zsh|bash|fish).
+This function always prints JSON, and an unsigned plan for transactions. The
+\`sugar-ts\` and \`aero\` commands are something else: both run the full CLI,
+which signs after a confirmation when a wallet is connected. Pass --dry-run
+there for an unsigned plan.
 
 Environment: SUGAR_RPC_URI_<chain> (RPC override).`
 

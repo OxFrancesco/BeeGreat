@@ -31,8 +31,8 @@ export function parseMnemonic(value: string): string {
  * Wallet storage for the sugar-ts / aero CLI.
  *
  * Local wallets keep the mnemonic sealed with scrypt + AES-256-GCM. The
- * sealed payload lives in the macOS Keychain (generic password, syncable via
- * iCloud Keychain) and falls back to a 0600 file on other platforms. The
+ * sealed payload lives in the macOS login Keychain, which does not sync to
+ * other devices, and falls back to a 0600 file on other platforms. The
  * plaintext mnemonic never touches disk and never leaves this process.
  */
 

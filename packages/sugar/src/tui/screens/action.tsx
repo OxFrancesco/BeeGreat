@@ -317,7 +317,7 @@ export function ActionScreen(props: { action: SugarAction; preset?: SugarParamet
         }
         if (!app.wallet) throw new Error('Wallet disconnected while building the plan')
         const execution = createExecutionPlan({ steps, chainId: Number(parameters.chain), sender: app.wallet.address })
-        go({ kind: 'plan', plan: { result, steps, execution, summary: renderPlanSummary(props.action, result, steps) }, showJson: false })
+        go({ kind: 'plan', plan: { result, steps, execution, summary: renderPlanSummary(props.action, result, steps, parameters) }, showJson: false })
       } else {
         go({ kind: 'result', data: result, showJson: false })
       }
