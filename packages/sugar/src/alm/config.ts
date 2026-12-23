@@ -1,11 +1,11 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import * as Schema from 'effect/Schema'
 import type { Address } from 'viem'
 import { isSupportedChainId } from '../config'
 import { normalizeAddress } from '../helpers'
 import type { SugarJson } from '../types'
-import { walletDir } from '../wallet'
+import { prepareFileDir, replacePrivateFile, walletDir } from '../wallet'
 import { ALM_STRATEGIES, defaultStrategySettings, type StrategySettings } from './strategy'
 
 /**
@@ -149,6 +149,8 @@ export function parseAlmConfig(raw: SugarJson): AlmConfig {
     if (position.cooldownMinutes < 0) throw new Error(`cooldownMinutes for ${position.pool} must be >= 0`)
     if (position.maxRebalancesPerDay < 1) throw new Error(`maxRebalancesPerDay for ${position.pool} must be >= 1`)
     if (position.twapSeconds < 1) throw new Error(`twapSeconds for ${position.pool} must be >= 1`)
+    // Pools take this as a uint32.
+    if (position.twapSeconds > 4_294_967_295) throw new Error(`twapSeconds for ${position.pool} must be <= 4294967295`)
     if (position.maxTwapDeviationTicks < 1) throw new Error(`maxTwapDeviationTicks for ${position.pool} must be >= 1`)
     if (position.minCompoundEmissionsDecimal < 0) throw new Error(`minCompoundEmissionsDecimal for ${position.pool} must be >= 0`)
   }
@@ -188,11 +190,8 @@ export function loadAlmConfig(path = almConfigPath()): AlmConfig {
 }
 
 export function saveAlmConfigFile(file: AlmConfigFile, path = almConfigPath()): void {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
-  // A new file replaces the old one, which may have been readable by others.
-  const temporary = `${path}.${crypto.randomUUID()}.tmp`
-  writeFileSync(temporary, `${JSON.stringify(file, null, 2)}\n`, { mode: 0o600, flag: 'wx' })
-  renameSync(temporary, path)
+  prepareFileDir(path)
+  replacePrivateFile(path, `${JSON.stringify(file, null, 2)}\n`)
 }
 
 /**

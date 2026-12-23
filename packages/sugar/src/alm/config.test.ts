@@ -43,6 +43,8 @@ describe('parseAlmConfig', () => {
     expect(() => parseAlmConfig({ version: 2, positions: [{ pool: POOL }] })).toThrow()
     expect(() => parseAlmConfig({ version: 1, positions: [{ pool: POOL, slippage: 0.9 }] })).toThrow('slippage')
     expect(() => parseAlmConfig({ version: 1, positions: [{ pool: POOL, maxRebalancesPerDay: 0 }] })).toThrow('maxRebalancesPerDay')
+    expect(parseAlmConfig({ version: 1, positions: [{ pool: POOL, twapSeconds: 4_294_967_295 }] }).positions).toHaveLength(1)
+    expect(() => parseAlmConfig({ version: 1, positions: [{ pool: POOL, twapSeconds: 4_294_967_296 }] })).toThrow('must be <= 4294967295')
     expect(() => parseAlmConfig({ version: 1, positions: [{ pool: POOL, strategy: 'yolo' }] })).toThrow()
     expect(() => parseAlmConfig({ version: 1, positions: [{ pool: 'not-an-address' }] })).toThrow('Invalid address')
     expect(() => parseAlmConfig({ version: 1, chain: 1, positions: [{ pool: POOL }] })).toThrow('chain 1 is not supported')

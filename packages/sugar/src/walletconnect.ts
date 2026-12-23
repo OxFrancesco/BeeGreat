@@ -1,4 +1,4 @@
-import { TransactionNotSubmittedError, isExplicitWalletRejection } from './submission-error'
+import { TransactionNotSubmittedError, WalletUnavailableError, isExplicitWalletRejection } from './submission-error'
 import { prepareWalletConnectStorage, protectWalletConnectWrites } from './walletconnect-storage'
 import * as Schema from 'effect/Schema'
 import { normalizeAddress } from './helpers'
@@ -38,6 +38,8 @@ export function walletConnectProjectId(): string {
 
 let sharedClient: Promise<SignClientInstance> | undefined
 let invalidatedTopic: string | undefined
+/** Ends the wait for an answer. Set while a transaction is with the wallet. */
+let endRequest: ((cause: Error) => void) | undefined
 
 function initSignClient(): Promise<SignClientInstance> {
   if (sharedClient) return sharedClient
@@ -58,13 +60,21 @@ function initSignClient(): Promise<SignClientInstance> {
       const session = client.session.getAll().find((entry) => entry.topic === topic)
       if (!record || record.topic !== topic || !session) return
       try { saveWalletConnectRecord(walletConnectSessionRecord({ ...session, namespaces: params.namespaces }, undefined, record.address)) }
-      catch { invalidatedTopic = topic; deleteWalletConnectRecord() }
-    })
-    client.on('session_event', ({ topic, params }) => {
-      if (params.event.name === 'accountsChanged' && loadWalletConnectRecord()?.topic === topic) {
+      catch {
         invalidatedTopic = topic
         deleteWalletConnectRecord()
+        endRequest?.(new Error('the wallet no longer allows this account; run: aero wallet connect'))
       }
+    })
+    client.on('session_event', ({ topic, params }) => {
+      const record = loadWalletConnectRecord()
+      if (params.event.name !== 'accountsChanged' || record?.topic !== topic) return
+      invalidatedTopic = topic
+      deleteWalletConnectRecord()
+      // Wallets also send this for the account already in use, which can still answer.
+      const accounts: unknown = params.event.data
+      const first = Array.isArray(accounts) ? String(accounts[0]).split(':').at(-1) : undefined
+      if (first?.toLowerCase() !== record.address.toLowerCase()) endRequest?.(new Error('the wallet switched to another account; run: aero wallet connect'))
     })
     return client
   }).catch((cause: unknown) => { sharedClient = undefined; throw cause })
@@ -137,11 +147,14 @@ export async function walletConnectSendTransaction(
       saveWalletConnectRecord(current)
       return { record, client }
     } catch (cause) {
-      throw new TransactionNotSubmittedError(cause instanceof Error ? cause.message : 'Wallet is unavailable before submission', { cause })
+      throw new WalletUnavailableError(cause instanceof Error ? cause.message : 'Wallet is unavailable before submission', { cause })
     }
   })()
   log('Approve the transaction in your wallet...')
-  const hash = await client.request<unknown>({
+  // The SDK ends the wait when the session is deleted, but not when the account goes away.
+  const ended = Promise.withResolvers<never>()
+  endRequest = ended.reject
+  const hash = await Promise.race([ended.promise, client.request<unknown>({
     topic: record.topic,
     chainId: `eip155:${chainId}`,
     request: {
@@ -153,10 +166,10 @@ export async function walletConnectSendTransaction(
         value: `0x${transaction.value.toString(16)}`,
       }],
     },
-  }).catch((cause: unknown) => {
+  })]).catch((cause: unknown) => {
     if (isExplicitWalletRejection(cause)) throw new TransactionNotSubmittedError('The wallet rejected this transaction. No transaction was submitted for this step.', { cause })
     throw cause
-  })
+  }).finally(() => { endRequest = undefined })
   const parsed = Schema.decodeUnknownSync(Schema.String.check(Schema.isPattern(/^0x[0-9a-f]{64}$/i)))(hash)
   return `0x${parsed.slice(2)}`
 }

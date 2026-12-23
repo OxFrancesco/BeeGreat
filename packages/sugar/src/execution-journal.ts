@@ -1,11 +1,11 @@
-import { closeSync, existsSync, fsyncSync, openSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, fsyncSync, openSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import * as Schema from 'effect/Schema'
 import { flow } from 'effect/Function'
 import { isHex } from 'viem'
 import { normalizeAddress } from './helpers'
 import { createExecutionPlan, executionPlanToJson, type ExecutionJournal, type ExecutionStepState, type PlanJournalStore } from './send'
-import { ensurePrivateDir, walletDir } from './wallet'
+import { ensurePrivateDir, replacePrivateFile, walletDir } from './wallet'
 
 const StepSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literals(['ready', 'submitting']) }),
@@ -54,7 +54,7 @@ const STOP_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const
  * Turn `remove` into a release that runs once, however the process ends: called by the owner, on
  * exit, or on a signal. A signal nobody else handles still ends the process.
  */
-function releaseOnExit(remove: () => void): () => void {
+export function releaseOnExit(remove: () => void): () => void {
   let released = false
   const release = () => {
     if (released) return
@@ -84,7 +84,9 @@ export function createFileJournalStore(directory = join(walletDir(), 'executions
   const load = (id: string): ExecutionJournal | undefined => {
     const path = pathFor(id)
     if (!existsSync(path)) return undefined
-    return decodeExecutionJournal(JSON.parse(readFileSync(path, 'utf8')))
+    const journal = decodeExecutionJournal(JSON.parse(readFileSync(path, 'utf8')))
+    if (journal.plan.id !== id) throw new Error(`Invalid execution id in ${path}; inspect it before sending anything`)
+    return journal
   }
   return {
     load,
@@ -94,18 +96,7 @@ export function createFileJournalStore(directory = join(walletDir(), 'executions
       .filter((entry): entry is ExecutionJournal => entry !== undefined),
     save: (journal) => {
       prepareDirectory()
-      const destination = pathFor(journal.plan.id)
-      const temporary = `${destination}.${crypto.randomUUID()}.tmp`
-      const fd = openSync(temporary, 'wx', 0o600)
-      try {
-        writeFileSync(fd, JSON.stringify({ ...journal, plan: executionPlanToJson(journal.plan) }))
-        fsyncSync(fd)
-      } finally {
-        closeSync(fd)
-      }
-      renameSync(temporary, destination)
-      const directoryFd = openSync(directory, 'r')
-      try { fsyncSync(directoryFd) } finally { closeSync(directoryFd) }
+      replacePrivateFile(pathFor(journal.plan.id), JSON.stringify({ ...journal, plan: executionPlanToJson(journal.plan) }))
     },
     acquire: (chainId, sender) => {
       prepareDirectory()

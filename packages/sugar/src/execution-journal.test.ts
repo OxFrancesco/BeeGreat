@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test'
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Address } from 'viem'
@@ -20,6 +20,26 @@ test('journals and their directories become private even when the directories al
   const plan = createExecutionPlan({ chainId: 8453, sender, steps: [{ role: 'action', transaction: { from: sender, to: sender, data: '0x', value: 0n } }] })
   createFileJournalStore().save({ plan, status: 'active', steps: [{ kind: 'ready' }] })
   expect([root, directory(), join(directory(), `${plan.id}.json`)].map((path) => statSync(path).mode & 0o777)).toEqual([0o700, 0o700, 0o600])
+})
+
+test('a journal under the name of another execution is refused', () => {
+  const store = createFileJournalStore()
+  const plan = createExecutionPlan({ chainId: 8453, sender, steps: [] })
+  store.save({ plan, status: 'active', steps: [] })
+  const other = crypto.randomUUID()
+  const path = join(directory(), `${other}.json`)
+  renameSync(join(directory(), `${plan.id}.json`), path)
+  const refusal = `Invalid execution id in ${path}; inspect it before sending anything`
+  expect(() => store.load(other)).toThrow(refusal)
+  expect(() => store.list()).toThrow(refusal)
+})
+
+test('a failed write leaves no temporary file', () => {
+  const plan = createExecutionPlan({ chainId: 8453, sender, steps: [] })
+  // A directory in the way makes the rename fail.
+  mkdirSync(join(directory(), `${plan.id}.json`), { recursive: true })
+  expect(() => createFileJournalStore().save({ plan, status: 'active', steps: [] })).toThrow()
+  expect(readdirSync(directory())).toEqual([`${plan.id}.json`])
 })
 
 test('releasing a lock twice does not remove the lock of the next owner', () => {

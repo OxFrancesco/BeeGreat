@@ -1,4 +1,4 @@
-import { TransactionNotSubmittedError } from './submission-error'
+import { TransactionNotSubmittedError, WalletUnavailableError } from './submission-error'
 import { randomBytes } from 'node:crypto'
 import type { ServerWebSocket } from 'bun'
 import * as Schema from 'effect/Schema'
@@ -142,7 +142,7 @@ export function startBrowserWalletBridge(options: BridgeOptions) {
     isConnected: () => !stopped && identity !== undefined && socket !== undefined,
     stop,
     async sendTransaction(transaction: UnsignedTransaction, chainId: number): Promise<Hex> {
-      if (!identity || !socket || stopped) throw new TransactionNotSubmittedError('Browser wallet disconnected; reconnect from Aero')
+      if (!identity || !socket || stopped) throw new WalletUnavailableError('Browser wallet disconnected; reconnect from Aero')
       if (pending) throw new TransactionNotSubmittedError('A browser wallet transaction is already pending')
       if (!isSupportedChainId(chainId)) throw new TransactionNotSubmittedError('Unsupported browser wallet chain')
       if (getAddress(transaction.from) !== getAddress(identity.address)) throw new TransactionNotSubmittedError('Browser wallet account differs from the reviewed sender')
@@ -214,7 +214,7 @@ export async function browserWalletSendTransaction(transaction: UnsignedTransact
       if (!bridge) throw new Error('Browser wallet disconnected')
       return { record, bridge }
     } catch (cause) {
-      throw new TransactionNotSubmittedError(cause instanceof Error ? cause.message : 'Browser wallet is unavailable before submission', { cause })
+      throw new WalletUnavailableError(cause instanceof Error ? cause.message : 'Browser wallet is unavailable before submission', { cause })
     }
   })()
   log(`Approve the transaction in ${record.peer}.`)

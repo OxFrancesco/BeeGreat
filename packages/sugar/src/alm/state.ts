@@ -1,6 +1,7 @@
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { closeSync, existsSync, fsyncSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import * as Schema from 'effect/Schema'
+import { releaseOnExit } from '../execution-journal'
+import { prepareFileDir, replacePrivateFile } from '../wallet'
 import { almStatePath } from './config'
 
 /**
@@ -82,22 +83,12 @@ export function loadAlmState(path = almStatePath(), strict = true): AlmState {
 
 export function saveAlmState(state: AlmState, path = almStatePath()): void {
   Schema.decodeUnknownSync(AlmStateSchema)(state)
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
-  const temporary = `${path}.${crypto.randomUUID()}.tmp`
-  const fd = openSync(temporary, 'wx', 0o600)
-  try {
-    writeFileSync(fd, `${JSON.stringify(state, null, 2)}\n`)
-    fsyncSync(fd)
-  } finally {
-    closeSync(fd)
-  }
-  renameSync(temporary, path)
-  const directory = openSync(dirname(path), 'r')
-  try { fsyncSync(directory) } finally { closeSync(directory) }
+  prepareFileDir(path)
+  replacePrivateFile(path, `${JSON.stringify(state, null, 2)}\n`)
 }
 
 export function acquireAlmStateLock(path = almStatePath()): () => void {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+  prepareFileDir(path)
   const lock = `${path}.lock`
   let fd: number
   try { fd = openSync(lock, 'wx', 0o600) } catch (cause) {
@@ -111,7 +102,7 @@ export function acquireAlmStateLock(path = almStatePath()): () => void {
     unlinkSync(lock)
     throw cause
   }
-  return () => { closeSync(fd); unlinkSync(lock) }
+  return releaseOnExit(() => { closeSync(fd); unlinkSync(lock) })
 }
 
 export type RebalanceGate =

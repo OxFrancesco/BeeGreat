@@ -1,4 +1,4 @@
-import { TransactionNotSubmittedError } from './submission-error'
+import { TransactionNotSubmittedError, WalletUnavailableError } from './submission-error'
 import { describe, expect, test } from 'bun:test'
 import type { Address, Hex } from 'viem'
 import { isHex, keccak256, parseTransaction } from 'viem'
@@ -141,6 +141,33 @@ describe('plans that never sent anything', () => {
     await expect(sendPlan({ plan: execution, store, signer: refusing, log: () => {}, beforeSend: async () => { throw new Error('price moved') } })).rejects.toThrow('price moved')
     expect(store.load(execution.id)?.status).toBe('cancelled')
   })
+
+  test('a wallet that cannot be reached cancels a new plan but not one that is being resumed', async () => {
+    const store = memoryStore()
+    const unreachable = { ...refusing, send: async () => { throw new WalletUnavailableError('no WalletConnect session') } }
+    const fresh = plan()
+    await expect(sendPlan({ plan: fresh, store, signer: unreachable, log: () => {} })).rejects.toThrow('no WalletConnect session')
+    expect(store.load(fresh.id)?.status).toBe('cancelled')
+    const resumed = plan()
+    store.save({ plan: resumed, status: 'active', steps: [{ kind: 'ready' }] })
+    await expect(sendPlan({ plan: resumed, store, signer: unreachable, log: () => {} })).rejects.toThrow('no WalletConnect session')
+    expect(store.load(resumed.id)).toMatchObject({ status: 'active', steps: [{ kind: 'ready' }] })
+    await expect(sendPlan({ plan: resumed, store, signer: refusing, log: () => {} })).rejects.toThrow('Rejected')
+    expect(store.load(resumed.id)?.status).toBe('cancelled')
+  })
+})
+
+test('a sent hash that cannot be saved is in the message', async () => {
+  const store = memoryStore()
+  const execution = plan()
+  const full: PlanJournalStore = { ...store, save: (journal) => {
+    if (journal.steps[0].kind === 'submitted') throw new Error('ENOSPC: no space left on device')
+    store.save(journal)
+  } }
+  const signer = { address: owner, describe: 'test', send: async () => hash }
+  await expect(sendPlan({ plan: execution, store: full, signer, log: () => {} }))
+    .rejects.toThrow(`Transaction ${hash} was sent, but it could not be saved (ENOSPC: no space left on device); check the wallet activity, then run aero executions reconcile --id ${execution.id} --step 1`)
+  expect(store.load(execution.id)).toMatchObject({ status: 'active', steps: [{ kind: 'submitting' }] })
 })
 
 test('a hash known before broadcasting is saved first and a lost reply is not an unknown outcome', async () => {
@@ -180,7 +207,7 @@ describe('local signer gas margin', () => {
   const mnemonic = 'test test test test test test test test test test test junk'
 
   /** Fake JSON-RPC node; eth_estimateGas fails with `execution reverted` for the first `estimateFailures` calls. */
-  function startFakeNode(estimateFailures = 0) {
+  function startFakeNode(estimateFailures = 0, estimate = '0x3bf8b') {
     let rawTransaction: Hex | undefined
     let estimateCalls = 0
     let sendRawCalls = 0
@@ -191,7 +218,7 @@ describe('local signer gas margin', () => {
         case 'eth_chainId': return '0x2105'
         case 'eth_getTransactionCount': return '0x0'
         // 245,643: the exact estimate the reverted swap signed without margin.
-        case 'eth_estimateGas': return '0x3bf8b'
+        case 'eth_estimateGas': return estimate
         case 'eth_maxPriorityFeePerGas': return '0x3b9aca00'
         case 'eth_gasPrice': return '0x77359400'
         case 'eth_getBlockByNumber': return {
@@ -277,6 +304,17 @@ describe('local signer gas margin', () => {
       expect(node.estimateCalls).toBe(3)
       if (node.rawTransaction === undefined) throw new Error('the node recorded no raw transaction')
       expect(parseTransaction(node.rawTransaction).gas).toBe(307_053n)
+    } finally {
+      node.stop()
+    }
+  })
+
+  test('never signs with an estimate of no gas', async () => {
+    const node = startFakeNode(0, '0x0')
+    try {
+      const signer = localMnemonicSigner(mnemonic, node.url, { prepareAttempts: 2, prepareBaseDelayMs: 1 })
+      await expect(signer.send({ from: signer.address, to: target, data: '0x', value: 0n }, 8453)).rejects.toThrow('after 2 attempts: the RPC estimated no gas')
+      expect(node.sendRawCalls).toBe(0)
     } finally {
       node.stop()
     }

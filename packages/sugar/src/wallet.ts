@@ -1,9 +1,9 @@
 import { execFileSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { createCipheriv, createDecipheriv, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, unwatchFile, watchFile, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, unwatchFile, watchFile, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { getAddress, type Address } from 'viem'
 import * as Schema from 'effect/Schema'
 import { validateMnemonic } from '@scure/bip39'
@@ -126,17 +126,38 @@ export function ensurePrivateDir(dir: string): void {
   chmodSync(dir, 0o700)
 }
 
-/** Replace a wallet file with a new 0600 one, so wider permissions on the old file never apply to the new contents. */
-function writePrivateFile(path: string, contents: string): void {
-  ensurePrivateDir(dirname(path))
+/** Create the directory of a file. The wallet directory is tightened to 0700, any other keeps the mode it has. */
+export function prepareFileDir(path: string): void {
+  const dir = dirname(path)
+  if (resolve(dir) === resolve(walletDir())) ensurePrivateDir(dir)
+  else mkdirSync(dir, { recursive: true, mode: 0o700 })
+}
+
+/** Replace a file with a new 0600 one, so wider permissions on the old file never apply to the new contents. */
+export function replacePrivateFile(path: string, contents: string): void {
   const temporary = `${path}.${randomBytes(8).toString('hex')}.tmp`
+  const fd = openSync(temporary, 'wx', 0o600)
   try {
-    writeFileSync(temporary, contents, { mode: 0o600, flag: 'wx' })
+    try {
+      writeFileSync(fd, contents)
+      fsyncSync(fd)
+    } finally {
+      closeSync(fd)
+    }
     renameSync(temporary, path)
   } catch (cause) {
     rmSync(temporary, { force: true })
     throw cause
   }
+  // Without this a power cut can bring the old file back. Windows cannot open a directory.
+  if (process.platform === 'win32') return
+  const directory = openSync(dirname(path), 'r')
+  try { fsyncSync(directory) } finally { closeSync(directory) }
+}
+
+function writePrivateFile(path: string, contents: string): void {
+  ensurePrivateDir(dirname(path))
+  replacePrivateFile(path, contents)
 }
 
 /** A wallet's own name, which anyone can choose, without characters a terminal would hide or act on. */

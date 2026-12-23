@@ -1,4 +1,4 @@
-import { TransactionNotSubmittedError } from './submission-error'
+import { TransactionNotSubmittedError, WalletUnavailableError } from './submission-error'
 import * as Predicate from 'effect/Predicate'
 import type { Address, Hex, TransactionReceipt } from 'viem'
 import { createPublicClient, createWalletClient, defineChain, http, keccak256 } from 'viem'
@@ -209,6 +209,10 @@ export function localMnemonicSigner(mnemonic: string, rpcUrl?: string, options: 
       for (let attempt = 1; attempt <= attempts; attempt++) {
         try {
           request = await client.prepareTransactionRequest({ account, chain, to: transaction.to, data: transaction.data, value: transaction.value })
+          if (request.gas === 0n) {
+            request = undefined
+            throw new Error('the RPC estimated no gas')
+          }
           break
         } catch (cause) {
           lastError = cause
@@ -306,7 +310,8 @@ export type SendPlanOptions = {
 
 /**
  * Send the steps of a reviewed plan that have not gone out yet, one confirmation at a time. A plan
- * that fails before any step went out is cancelled, so it does not block the wallet.
+ * that fails before any step went out is cancelled, so it does not block the wallet. A stored plan
+ * whose wallet could not be reached stays active, so it can be resumed again.
  */
 export async function sendPlan(options: SendPlanOptions): Promise<Hex[]> {
   const { plan, signer } = options
@@ -327,7 +332,8 @@ export async function sendPlan(options: SendPlanOptions): Promise<Hex[]> {
     try {
       return await sendSteps(options, store, journal)
     } catch (cause) {
-      if (journal.status === 'active' && journal.steps.every((step) => step.kind === 'ready')) {
+      const canRetry = existing !== undefined && cause instanceof WalletUnavailableError
+      if (!canRetry && journal.status === 'active' && journal.steps.every((step) => step.kind === 'ready')) {
         journal.status = 'cancelled'
         store.save(journal)
       }
@@ -382,7 +388,9 @@ async function sendSteps(options: SendPlanOptions, store: PlanJournalStore, jour
         throw new Error(`Submission outcome unknown; ${reconcileHint(plan.id, index)}`, { cause })
       }
       state = { kind: 'submitted', hash }
-      setStep(index, state)
+      try { setStep(index, state) } catch (cause) {
+        throw new Error(`Transaction ${hash} was sent, but it could not be saved (${firstLine(cause)}); ${reconcileHint(plan.id, index)}`, { cause })
+      }
     }
     const hash = state.hash
     log(`${label}: ${hash} (waiting for confirmation)`)
