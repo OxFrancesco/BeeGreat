@@ -69,12 +69,13 @@ function initSignClient(): Promise<SignClientInstance> {
     client.on('session_event', ({ topic, params }) => {
       const record = loadWalletConnectRecord()
       if (params.event.name !== 'accountsChanged' || record?.topic !== topic) return
-      invalidatedTopic = topic
-      deleteWalletConnectRecord()
-      // Wallets also send this for the account already in use, which can still answer.
+      // Wallets also send this for the account already in use, which keeps its session.
       const accounts: unknown = params.event.data
       const first = Array.isArray(accounts) ? String(accounts[0]).split(':').at(-1) : undefined
-      if (first?.toLowerCase() !== record.address.toLowerCase()) endRequest?.(new Error('the wallet switched to another account; run: aero wallet connect'))
+      if (first?.toLowerCase() === record.address.toLowerCase()) return
+      invalidatedTopic = topic
+      deleteWalletConnectRecord()
+      endRequest?.(new Error('the wallet switched to another account; run: aero wallet connect'))
     })
     return client
   }).catch((cause: unknown) => { sharedClient = undefined; throw cause })

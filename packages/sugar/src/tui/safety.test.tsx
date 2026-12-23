@@ -4,6 +4,7 @@ import { testRender } from '@opentui/react/test-utils'
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import * as journal from '../execution-journal'
 import * as external from '../external-wallet-signer'
 import * as send from '../send'
 import * as wallet from '../wallet'
@@ -139,9 +140,20 @@ test('a double enter on a local wallet opens one unlock prompt and broadcasts on
     broadcast.reject(new Error('rejected in wallet'))
     await ui.chunk()
     expect(ui.frame()).toContain('Broadcast failed')
-    // The plan is back and can be signed again.
+    // The plan is back and can be signed again, because it is not cancelled.
     await ui.chunk(enter)
     expect(ui.frame()).toContain('Wallet passphrase')
+    // Once sending cancelled it, signing could only be refused, so the form is back instead.
+    const { plan } = sendPlan.mock.calls[0]![0]
+    sendPlan.mockImplementation(async () => {
+      journal.createFileJournalStore().save({ plan, status: 'cancelled', steps: plan.steps.map(() => ({ kind: 'ready' as const })) })
+      throw new Error('rejected in wallet')
+    })
+    await ui.chunk({ text: 'passphrase' }, enter)
+    await ui.chunk()
+    expect(sendPlan).toHaveBeenCalledTimes(2)
+    expect(ui.frame()).not.toContain('Plan: swap')
+    expect(ui.frame()).toContain('Amount')
   } finally { await ui.close() }
 })
 

@@ -76,11 +76,13 @@ export function createSugarFailoverTransport(
   // SAFETY: the wrapper returns fallback()'s configured transport unchanged apart from request pacing and telemetry hooks, so the Transport contract is preserved.
   return ((parameters) => {
     const configured = transport(parameters)
-    // Set when the last answer came from a backup, whose state can lag behind the primary.
-    let failedOver = false
-    configured.value?.onResponse(({ method, status, transport: attemptedTransport }) => {
+    // Errors answered by a backup, whose state can lag behind the primary. Requests overlap, so each error is remembered by itself.
+    const backupErrors = new WeakSet<object>()
+    const fromBackup = (error: Error): boolean =>
+      backupErrors.has(error) || (error.cause instanceof Error && fromBackup(error.cause))
+    configured.value?.onResponse(({ method, status, transport: attemptedTransport, ...answer }) => {
       const endpointIndex = Number(attemptedTransport.config.key.replace('sugar-rpc-', ''))
-      failedOver = endpointIndex > 0
+      if (endpointIndex > 0 && 'error' in answer && answer.error instanceof Error) backupErrors.add(answer.error)
       emitRpcEvent(options.onRpcEvent, {
         attemptCount: endpointIndex + 1,
         failoverUsed: endpointIndex > 0,
@@ -95,10 +97,9 @@ export function createSugarFailoverTransport(
         return await pace(() => request(requestParameters))
       } catch (error) {
         if (
-          failedOver &&
-          STALE_STATE_REVERT.test(
-            error instanceof Error ? error.message : String(error),
-          )
+          error instanceof Error &&
+          fromBackup(error) &&
+          STALE_STATE_REVERT.test(error.message)
         ) {
           throw new SugarRpcConsistencyError(error)
         }

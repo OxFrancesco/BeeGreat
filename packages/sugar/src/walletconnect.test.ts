@@ -63,12 +63,20 @@ test('an account that goes away ends the wait for an answer', async () => {
   }
 })
 
-test('an event for the account in use does not lose its answer', async () => {
+test('an event for the account in use keeps the session and still notices a later switch', async () => {
   const sent = send()
   await asked.promise
   accountsChanged([`eip155:8453:${alice}`])
   answer.resolve(hash)
   expect(await sent).toBe(hash)
+  expect(loadWalletConnectRecord()?.address).toBe(alice)
+  asked = Promise.withResolvers<void>()
+  answer = Promise.withResolvers<string>()
+  const second = send()
+  await asked.promise
+  accountsChanged([alice])
+  accountsChanged([bob])
+  await expect(second).rejects.toThrow('the wallet switched to another account')
 })
 
 test('without a session the wallet counts as unavailable', async () => {

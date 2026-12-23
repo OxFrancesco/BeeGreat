@@ -51,7 +51,7 @@ export const getAllTokens = Effect.fn('Sugar.Tokens.getAllTokens')(function* (
   listedOnly = false,
 ) {
   const tokens = yield* sharedCacheGet(ctx, ctx.readCaches.tokens, 'catalog')
-  return listedOnly ? tokens.filter((token, index) => index === 0 || token.listed) : tokens
+  return listedOnly ? tokens.filter((token) => token.listed) : tokens
 })
 
 export const getToken = Effect.fn('Sugar.Tokens.getToken')(function* (

@@ -132,7 +132,7 @@ const resume = Command.make('resume', { id: Flag.String('id') }, Effect.fn(funct
   yield* Console.error(`Chain ${entry.plan.chainId}, sender ${entry.plan.sender}\n${JSON.stringify(entry.steps, null, 2)}`)
   if (!(yield* fromPromise(() => confirmPrompt('Reconcile receipts and continue unsubmitted steps of this reviewed plan?')))) return
   const signer = yield* resolveSigner()
-  const hashes = yield* fromPromise(() => sendPlan({ plan: entry.plan, signer, store }))
+  const hashes = yield* fromPromise(() => sendPlan({ plan: entry.plan, signer, store, log: console.error }))
   yield* Console.log(JSON.stringify({ status: 'complete', hashes }))
 })).pipe(Command.withDescription('Resume a saved plan without resending submitted transactions'))
 

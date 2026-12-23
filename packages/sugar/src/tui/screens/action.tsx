@@ -15,6 +15,7 @@ import { SelectDialog, PromptDialog, type SelectItem } from '../dialogs'
 import { ANY, actionFields, actionTitle, buildParameters, initialValues, POOL_IS_CL, visibleFields, type FieldSpec, type FormValues } from '../fields'
 import { formatNumber, formatUsd, jsonNumber, jsonRecord, jsonString } from '../format'
 import { humanizeResult } from '../humanize'
+import { createFileJournalStore } from '../../execution-journal'
 import { clearTuiPrefetch, POOLS_BROWSE_PARAMETERS, runTuiAction, tuiTokenCatalog } from '../sugar'
 import { theme } from '../theme'
 import { useApp } from '../store'
@@ -109,6 +110,14 @@ function enterLabel(field: FieldSpec | undefined, last: boolean, tx: boolean): s
   if (field?.picker === 'pool') return 'pick pool'
   if (!last) return 'next'
   return tx ? 'build plan' : 'run'
+}
+
+/** Whether a plan was cancelled or failed, so signing it again can only be refused. */
+function hasEnded(id: string): boolean {
+  try {
+    const status = createFileJournalStore().load(id)?.status
+    return status === 'cancelled' || status === 'failed'
+  } catch { return false }
 }
 
 export function ActionScreen(props: { action: SugarAction; preset?: SugarParameters }) {
@@ -343,7 +352,7 @@ export function ActionScreen(props: { action: SugarAction; preset?: SugarParamet
       go({ kind: 'sent', hashes })
     } catch (cause) {
       app.toast('error', 'Broadcast failed', formatCliError(cause))
-      go({ kind: 'plan', plan, showJson: false })
+      go(hasEnded(plan.execution.id) ? { kind: 'form' } : { kind: 'plan', plan, showJson: false })
     } finally {
       app.setBusy(false)
     }
