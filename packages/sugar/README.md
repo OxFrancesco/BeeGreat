@@ -185,25 +185,27 @@ waterfalls for epoch flow, and scatter quadrant maps.
 | Tab | What it shows |
 | --- | --- |
 | Health | KPI strip, braille volume + CL-vs-legacy fee lines, TVL-mix donut, 16-week activity heatmap |
-| Flywheel | RPV per 10k ve, bribe ROI, epoch waterfall (fees + bribes − emissions), hold vs LP vs lock+vote |
-| Trade | Ranked pools with lens sorting, liquidity map (turnover × TVL scatter), weekly volume |
+| Flywheel | Voter income per 10k votes (pools with at least 10,000 votes), bribe ROI, epoch waterfall (fees + bribes − emissions), hold vs LP vs lock+vote |
+| Trade | Pools ranked by TVL, volume, fees, turnover (volume / TVL) or voter income, liquidity map (turnover × TVL scatter), weekly volume |
 | Token | Locked-vs-liquid supply donut, real yield, P/S and P/F |
-| Arena | Side-by-side vs Uniswap / Pancake on the same chain |
+| Arena | Side-by-side vs Uniswap / Pancake on Base, the only chain with Dune data |
 
 Browse screens carry the same visual language: pools list TVL bars inline,
 and the epochs screen opens with a stacked vote-share banner. Analytics
-reports are cached session-wide (60s SWR) so tab flips and back-navigation
-replay instantly; `ctrl+r` forces a cold reload.
+reports are reused for 60 seconds, so tab flips and back-navigation replay
+instantly. `ctrl+r` reloads every source, Dune and DefiLlama included. If a
+source fails, its last data stays for up to a day, marked with its age.
 
 Pools, positions, epochs, the swap token catalog, and analytics persist to disk snapshots
 (`~/.cache/aero/snapshots`, override with `AERO_CACHE_DIR`), so a relaunch
 renders the last dataset instantly with a `◌ data from Xm ago — refreshing…`
 badge while the live scan replaces it in the background. Snapshots feed
 browse/analytics screens only — quotes and transaction building always read
-live chain state. Loading spinners show live scan progress (`N rpc reads`).
-Pinning your own endpoint (`SUGAR_RPC_URI_<chainId>`) additionally raises
-the scan concurrency from 5 to 16 and parallelizes startup warming, since a
-dedicated RPC tolerates the fan-out that public endpoints rate-limit.
+live chain state. Spinners for chain reads show live progress (`N rpc reads`).
+Pinning your own endpoint (`SUGAR_RPC_URI_<chainId>`, or `SUGAR_RPC_URI` for
+every chain) additionally raises that chain's scan concurrency from 5 to 16
+and parallelizes its startup warming, since a dedicated RPC tolerates the
+fan-out that public endpoints rate-limit.
 
 On-chain reads use the same Sugar client as the rest of the TUI.
 Each number is tagged with its source:
@@ -215,8 +217,9 @@ Each number is tagged with its source:
 
 Set `DUNE_API_KEY` (or `SUGAR_DUNE_API_KEY`) from
 [dune.com/settings/api](https://dune.com/settings/api). Without a key the
-screen still shows the live on-chain snapshot. `aero guide analytics` is
-the walkthrough.
+screen still shows the live on-chain snapshot. The SQL runs cost Dune
+credits, so they start only when you open or refresh Analytics, and results
+are reused for five minutes. `aero guide analytics` is the walkthrough.
 
 ### Wallet-connected CLI (aero)
 
@@ -233,11 +236,15 @@ coercion, and `validateSugarRequest` all derive from that table, so a new
 parameter is one edit. In the TUI, rows tagged `advanced` sit behind a
 "More options" toggle and CL range rows appear only for CL pools.
 
-TUI keys are the same on every screen: `esc` back, `ctrl+r` refresh or
-rerun, `ctrl+k` command palette, `j` toggles JSON on results, `o` opens a
-sort picker where a list can be sorted, and `enter` on a pool, position, or
-token row opens a picker instead of asking for an address. `ctrl+c` quits;
-during a broadcast it asks for a second press.
+These TUI keys work on every screen: `esc` goes back or cancels a running
+request or pairing, and `ctrl+k` opens the command palette. `ctrl+r`
+refreshes or reruns where there is data to load, `o` opens a sort picker where
+a list can be sorted, and `enter` on a pool, position, or token field opens a
+picker instead of asking for an address. `j` toggles JSON on results and plans;
+on menus and lists without a text filter, `j` and `k` move down and up. The
+status bar lists what the other letters do on each screen. `ctrl+c` quits.
+During a broadcast the palette and `esc` wait, and quitting asks for a second
+press.
 
 The CLI can connect a wallet and broadcast the plans it builds:
 
