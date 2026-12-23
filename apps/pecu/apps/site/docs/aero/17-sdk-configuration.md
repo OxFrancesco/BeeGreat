@@ -52,7 +52,7 @@ Each contract address has a variable too, for forks and test deployments.
 
 `SUGAR_SUGAR_CONTRACT_ADDR`, `SUGAR_SUGAR_REWARDS_CONTRACT_ADDR`, `SUGAR_VE_SUGAR_CONTRACT_ADDR`, `SUGAR_VOTER_CONTRACT_ADDR`, `SUGAR_ROUTER_CONTRACT_ADDR`, `SUGAR_QUOTER_CONTRACT_ADDR`, `SUGAR_SWAPPER_CONTRACT_ADDR`, `SUGAR_NFPM_CONTRACT_ADDR`, `SUGAR_SLIPSTREAM_CONTRACT_ADDR`, `SUGAR_SLIPSTREAM_FACTORY_ADDR`, `SUGAR_OLD_SLIPSTREAM_FACTORY_ADDR`, `SUGAR_PRICE_ORACLE_CONTRACT_ADDR`, `SUGAR_STABLE_TOKEN_ADDR`, `SUGAR_TOKEN_ADDR`, `SUGAR_WRAPPED_NATIVE_TOKEN_ADDR`, `SUGAR_BRIDGE_CONTRACT_ADDR`, `SUGAR_BRIDGE_TOKEN_ADDR`, `SUGAR_INTERCHAIN_ROUTER_CONTRACT_ADDR` and `SUGAR_MESSAGE_MODULE_CONTRACT_ADDR`.
 
-`SUGAR_VE_SUGAR_CONTRACT_ADDR` and `SUGAR_TOKEN_ADDR` only take effect on Base and OP Mainnet, the chains that have those contracts by default.
+`SUGAR_VE_SUGAR_CONTRACT_ADDR` and `SUGAR_TOKEN_ADDR` have defaults only on Base and OP Mainnet, and can be set on any chain.
 
 > [!WARNING]
 > Address overrides decide where your approvals and tokens go. A wrong router, swapper or position manager address builds transactions that hand your tokens to that contract. Only set them for a local fork or a deployment you have verified.
@@ -90,7 +90,8 @@ const sugar = new SugarClient(8453, {
 })
 ```
 
-- HTTP 403, 408, 413, 429, 500, 502, 503 and 504, JSON-RPC codes -32005, -32603, -32002 and -1, timeouts and dropped connections count as transient and are retried.
+- HTTP 403, 408, 429, 500, 502, 503 and 504, JSON-RPC codes -32005, -32603, -32002 and -1, timeouts and dropped connections count as transient and are retried.
+- HTTP 413 fails as `RPC_UNAVAILABLE` without retry, so batched quotes fall back to smaller calls instead of repeating an oversized request.
 - Contract reverts are never retried.
 - A numeric or HTTP-date `Retry-After` header lengthens the next delay but never extends the deadline.
 - Multi-step reads, such as paginated pool scans and batched quotes, share one deadline, so a rate limit is not multiplied through fallbacks.
@@ -129,7 +130,7 @@ Expected RPC failures reject with `SugarRpcError`.
 | --- | --- |
 | `RPC_RATE_LIMITED` | HTTP 429 or JSON-RPC code -32005 |
 | `RPC_TIMEOUT` | A request timed out, or the operation ran out of deadline |
-| `RPC_UNAVAILABLE` | Any other transient HTTP, JSON-RPC or connection failure |
+| `RPC_UNAVAILABLE` | Any other transient HTTP, JSON-RPC or connection failure, or HTTP 413 without retry |
 | `RPC_READ_FAILED` | A contract revert or any failure that is not transient |
 
 `cause` is not the original Viem error. In its message, the part of a URL after `/v2/` or `/v3/`, where many providers put an API key, is replaced with `[REDACTED]`.
@@ -169,7 +170,7 @@ const sugar = new SugarClient(8453, { transport })
 | `minIntervalMs` | `0` | Minimum gap between request starts across all endpoints, for plans limited by compute units |
 | `onRpcEvent` | none | Receives `transport` events with `failoverUsed` |
 
-With more than one endpoint, a revert that mentions an insufficient allowance or balance, or a nonce that is too low, is treated as a lagging endpoint rather than a real revert, and the retry policy tries again.
+After a failover to a backup endpoint, a revert that mentions an insufficient allowance or balance, or a nonce that is too low, is treated as a lagging endpoint rather than a real revert, and the retry policy tries again.
 
 ## Custom transports and clients
 

@@ -126,7 +126,7 @@ Swap tokens through the best route.
 | `--from-token` | yes | none | Token you pay with. Asked for in a terminal when missing. |
 | `--to-token` | yes | none | Token you receive. Asked for in a terminal when missing. |
 | `--amount` | yes | none | Amount in raw units, or human units with `--use-decimals` |
-| `--slippage` | no | `0.01` | Tolerance from 0 to 1. `0.01` is 1%. `SUGAR_SWAP_SLIPPAGE` changes the default. |
+| `--slippage` | no | `0.01` | Tolerance, at least 0 and below 1. `0.01` is 1%. `SUGAR_SWAP_SLIPPAGE` changes the default. |
 | `--use-decimals` | no | off | Read `--amount` as human units |
 
 An ERC-20 input adds a token approval to Permit2 and a Permit2 approval to the swapper when the current allowance is too low, each for the exact amount. A native ETH input needs none. For listed tokens, routes that quote more than twice the on-chain oracle's expected output are rejected. The summary shows both asset addresses, the minimum output and the price impact.
@@ -153,7 +153,7 @@ Add liquidity to a pool, or create a pool from a token pair.
 | `--tick-lower` | no | none | CL range lower bound as a tick |
 | `--tick-upper` | no | none | CL range upper bound as a tick |
 | `--initial-price` | no | none | Starting price for an uninitialized CL pool |
-| `--slippage` | no | `0.01` | Tolerance from 0 to 1 |
+| `--slippage` | no | `0.01` | Tolerance, at least 0 and below 1 |
 | `--deadline-minutes` | no | `30` | Transaction deadline in minutes |
 | `--use-decimals` | no | off | Read amounts as human units |
 
@@ -175,7 +175,7 @@ Remove liquidity from a position, fully or in part.
 | `--burn` | no | off | Burn the emptied CL position NFT |
 | `--no-collect` | no | collect | Skip collecting owed fees while withdrawing (CL only) |
 | `--unwrap-native` | no | off | Return the wrapped native leg as the native token |
-| `--slippage` | no | `0.01` | Tolerance from 0 to 1 |
+| `--slippage` | no | `0.01` | Tolerance, at least 0 and below 1 |
 | `--deadline-minutes` | no | `30` | Transaction deadline in minutes |
 
 A staked position must be unstaked first.
@@ -449,7 +449,7 @@ aero executions list
 
 ### aero executions resume
 
-Check receipts and send the remaining unsubmitted steps of a saved plan, without resending submitted ones. Asks for confirmation.
+Check receipts and send the remaining unsubmitted steps of a saved plan, without resending submitted ones. Asks for confirmation in an interactive terminal.
 
 | Flag | Required | Default | Meaning |
 | --- | --- | --- | --- |
@@ -461,7 +461,7 @@ aero executions resume --id PLAN_ID
 
 ### aero executions cancel
 
-Cancel the unsubmitted steps of an active execution. Asks for confirmation.
+Cancel the unsubmitted steps of an active execution. Asks for confirmation in an interactive terminal and refuses while any step is `submitting` or `submitted`.
 
 | Flag | Required | Default | Meaning |
 | --- | --- | --- | --- |
@@ -469,6 +469,24 @@ Cancel the unsubmitted steps of an active execution. Asks for confirmation.
 
 ```sh
 aero executions cancel --id PLAN_ID
+```
+
+### aero executions reconcile
+
+Record what happened to a step in an active execution whose state is `submitting` or `submitted`, based on what your wallet shows. Pass either `--hash` or `--not-sent`, never both. Asks for confirmation in an interactive terminal.
+
+| Flag | Required | Default | Meaning |
+| --- | --- | --- | --- |
+| `--id` | yes | none | Execution id from `aero executions list` |
+| `--step` | yes | none | Step number, starting at 1 |
+| `--hash` | `--hash` or `--not-sent` | none | The `0x` transaction hash your wallet shows for this step |
+| `--not-sent` | `--hash` or `--not-sent` | off | Record that the wallet never sent this step |
+
+With `--hash`, Aero checks the RPC and warns if the transaction is unknown or if its sender, target, value or data differs from the step, then marks the step `submitted` for `aero executions resume`. With `--not-sent`, Aero refuses if the step already has a hash that the RPC finds on the network, and otherwise resets the step to `ready`.
+
+```sh
+aero executions reconcile --id PLAN_ID --step 1 --hash 0x...
+aero executions reconcile --id PLAN_ID --step 1 --not-sent
 ```
 
 ## ALM
@@ -485,7 +503,7 @@ Watch configured CL positions and rebalance them. Dry-run unless `--execute` is 
 | `--execute` | no | off | Sign and broadcast with the local encrypted wallet |
 | `--once` | no | off | Run one pass and exit |
 | `--interval` | no | `pollSeconds` from the config | Poll interval in seconds, at least 1 |
-| `--allow-unsimulated` | no | off | Broadcast even when the RPC cannot run `eth_simulateV1` |
+| `--allow-unsimulated` | no | off | Broadcast when the RPC reports it does not support `eth_simulateV1`. An RPC outage still stops the phase. |
 | `--wallet` | no | connected wallet | Wallet to observe in dry-run. Ignored with `--execute`. |
 
 ```sh
@@ -553,7 +571,7 @@ aero alm recover --id CYCLE_ID
 
 ### aero alm resolve
 
-Mark a manually repaired cycle as resolved so new cycles can start. Asks for confirmation.
+Mark a manually repaired cycle as resolved so new cycles can start. Asks for confirmation in an interactive terminal.
 
 | Flag | Required | Default | Meaning |
 | --- | --- | --- | --- |

@@ -93,7 +93,7 @@ const result = await superswap.swapFromQuote(quote, 0.01)
 
 `getQuote` needs `account` whenever the output is not oUSDT, because it reads the balance of your interchain account on the destination chain.
 
-`result.transactions` runs on the origin chain, Lisk here. It holds an approval of the input token to the origin swapper when the allowance is below the amount, then one `execute` call. For a native input the approval is for the wrapped token. The `execute` call's `value` covers the bridge fee and the cross-chain message fee, plus the input amount when the input is the native token.
+`result.transactions` runs on the origin chain, Lisk here. For an ERC-20 input it holds up to two Permit2 approvals when allowances are below the amount, approving the token to Permit2 and Permit2 to the origin swapper, then one `execute` call. A native input needs no approval. The `execute` call's `value` covers the bridge fee and the cross-chain message fee, plus the input amount when the input is the native token.
 
 After the `execute` transaction is mined, relay the destination calls when `result.swapData` is present. `txHash` is the hash of that transaction.
 

@@ -84,7 +84,7 @@ for (const spec of requestParameters('swap')) {
 | `from_token`, `to_token` | token | Required for `quote` and `swap` |
 | `amount` | string | See [Amounts](/docs/aero/sdk-actions#amounts) |
 | `use_decimals` | boolean | Read amounts as human units. Without it amounts are raw integers |
-| `slippage` | number | 0 to 1. `swap` defaults to the chain's `swapSlippage`, every other action to 0.01 |
+| `slippage` | number | At least 0 and below 1. `swap` defaults to the chain's `swapSlippage`, every other action to 0.01 |
 | `deadline_minutes` | integer | Positive. Defaults to 30 |
 | `pool` | address | The existing pool for `deposit`, or the position's pool for position actions |
 | `position` | integer string | The position's NFT ID as a string of digits, so IDs above the safe integer range survive |
@@ -140,7 +140,7 @@ It enforces these rules.
 - Unknown parameter names are rejected, for example `Unsupported parameter for swap: private_key`.
 - Every value must match its kind. `null` and `undefined` values are dropped.
 - Required parameters must be present.
-- `chain` must be supported, `limit` must be 1 to 100, `offset` at least 0, `slippage` 0 to 1, `fraction` above 0 and at most 1, `deadline_minutes` positive, and `lock_duration_seconds` a positive safe integer.
+- `chain` must be supported, `limit` must be 1 to 100, `offset` at least 0, `slippage` at least 0 and below 1, `fraction` above 0 and at most 1, `deadline_minutes` positive, and `lock_duration_seconds` a positive safe integer.
 - `positions` needs `wallet` or `owner`. Position actions need `pool` or `position`.
 - `deposit` takes either `pool` or a new pool description, never both. A new pool needs `token0`, `token1` and `pool_type`, plus `tick_spacing` when the type is `cl`. `tick_spacing` is rejected for other types.
 - Addresses must be 20-byte `0x` hex. Strings are limited to 256 characters, and a string shaped like a 32-byte private key is rejected with `Sugar accepts public addresses only, never private keys`.

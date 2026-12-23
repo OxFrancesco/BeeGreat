@@ -16,7 +16,7 @@ It is dry-run by default. Without `--execute` it logs, and optionally notifies y
 ## Before you start
 
 - At least one CL position on the chain, owned by the wallet you will manage. Positions already managed by an on-chain ALM vault are skipped.
-- An RPC endpoint that supports `eth_simulateV1`, set with `SUGAR_RPC_URI_<chainId>`. Without it, `--execute` refuses to broadcast unless you pass `--allow-unsimulated`.
+- An RPC endpoint that supports `eth_simulateV1`, set with `SUGAR_RPC_URI_<chainId>`. Without it, `--execute` refuses to broadcast unless you pass `--allow-unsimulated`, which applies only when the RPC reports that it lacks `eth_simulateV1`.
 - For `--execute`, the local encrypted wallet from `aero wallet create` or `aero wallet restore`. Browser and WalletConnect wallets cannot sign unattended. See [Wallets](/docs/aero/wallets).
 
 ## Set up
@@ -78,7 +78,7 @@ The config is JSON at `alm.json` in the wallet directory, so `~/.config/sugar-ts
 | Top-level field | Default | Meaning |
 | --- | --- | --- |
 | `version` | required | Always `1` |
-| `chain` | `8453` | Chain id |
+| `chain` | `8453` | Supported chain id |
 | `pollSeconds` | `30` | Seconds between passes, at least 1 |
 | `telegram` | `false` | Send notifications through `buddytg` |
 | `positions` | required | At least one entry, one per pool |
@@ -88,7 +88,7 @@ The config is JSON at `alm.json` in the wallet directory, so `~/.config/sugar-ts
 | `pool` | required | CL pool address. Each pool may appear once. |
 | `positionId` | none | NFT id as a decimal string. Without it, Aero picks your position in the pool. |
 | `strategy` | `original` | See [Strategies](#strategies) |
-| `widthTicks` | current range width | Target range width in ticks, a multiple of the pool's tick spacing |
+| `widthTicks` | current range width, or Mellow default for `expand` | Target range width in ticks, a multiple of the pool's tick spacing |
 | `tickNeighborhood` | `0` | Ticks inside each edge that already count as out of range, for `original` and `expand`. Must be under half the width. |
 | `expandStepTicks` | about a tenth of the default width | `expand` only. Ticks added to each side per step, a multiple of the tick spacing. |
 | `maxWidthTicks` | twice the width | `expand` only. Past this width, reset to a centered range. The default is twice the default width when that is larger. |
@@ -99,9 +99,9 @@ The config is JSON at `alm.json` in the wallet directory, so `~/.config/sugar-ts
 | `twapSeconds` | `300` | TWAP window in seconds |
 | `maxTwapDeviationTicks` | `50` | Largest allowed gap between spot and TWAP tick |
 | `compound` | `true` | Reinvest gauge emissions into the position |
-| `minCompoundEmissionsDecimal` | `1` | Emissions, in whole tokens, needed before compounding |
+| `minCompoundEmissionsDecimal` | `1` | Emissions, in whole tokens, needed before compounding, at least 0 |
 
-The width defaults to the position's current on-chain width. If that is unknown, Aero uses Mellow's widths by tick spacing: 1 tick for spacing 1, 1,000 for 50, 4,000 for 100, 6,000 for 200, and 30 times the spacing otherwise.
+For strategies other than `expand`, the width defaults to the position's current on-chain width. For `expand`, or when the current width is unknown, Aero uses Mellow's widths by tick spacing: 1 tick for spacing 1, 1,000 for 50, 4,000 for 100, 6,000 for 200, and 30 times the spacing otherwise. `expand` skips the on-chain width so its own widening does not become the new base width.
 
 An invalid file stops `aero serve` and `aero alm status` with the reason.
 
@@ -142,32 +142,33 @@ Nothing is signed without `--execute`. Dry-run reads the pool tick every pass an
 
 ### Simulation
 
-Each phase, approvals included, is simulated as one block with `eth_simulateV1` from the managed wallet before anything is signed. A revert stops the phase with the failing step and reason. If the RPC does not support the method, execute mode stops unless you passed `--allow-unsimulated`, in which case it logs a warning and sends without simulating.
+Each phase, approvals included, is simulated as one block with `eth_simulateV1` from the managed wallet before anything is signed. A revert stops the phase with the failing step and reason. An RPC outage or other non-method error during simulation also stops the phase, even with `--allow-unsimulated`. `--allow-unsimulated` applies only when the RPC reports that it does not support `eth_simulateV1`. With that flag, Aero logs a warning and sends without simulating. Without `--allow-unsimulated`, an unsupported RPC stops the phase too.
 
 ### TWAP guard
 
-Before a rebalance, before every transaction of every phase, and before compounding, Aero compares the spot tick with a time-weighted average over `twapSeconds`. It reads the average from the pool's own oracle. If the pool's history is too short, it uses ticks it sampled itself, weighted by time, and only when they cover the full window with no gap longer than two poll intervals. With neither, it waits. If spot and average differ by more than `maxTwapDeviationTicks`, it skips and logs a possible manipulation or wick.
+Before a rebalance, before every transaction of every phase, and before compounding, Aero compares the spot tick with a time-weighted average over `twapSeconds`. It reads the average from the pool's own oracle. If the pool's history is too short, it uses ticks it sampled itself, weighted by time, and only when they cover the full window with no gap longer than two poll intervals. With neither, it waits. If spot and average differ by more than `maxTwapDeviationTicks`, it skips and logs a possible manipulation or wick. When the guard blocks a compound before the cycle starts, Aero logs the reason and continues to the other positions in the pass.
 
 The local fallback is an estimate from polling, not an on-chain oracle, and does not protect against every form of MEV. After a restart on a young pool, expect to wait at least one full window.
 
 ### Cooldown and daily cap
 
-A rebalance attempt counts when its cycle starts, even if a later phase fails. `cooldownMinutes` and `maxRebalancesPerDay` are checked against those attempts and survive restarts. Compounds are limited to one per 24 hours per position.
+A rebalance attempt counts when its cycle starts, even if a later phase fails. `cooldownMinutes` and `maxRebalancesPerDay` are checked against those attempts and survive restarts. `alm-state.json` stores `lastRebalanceAt` separately from the 24-hour `rebalances` window, so cooldowns longer than 24 hours hold. Compounds are limited to one per 24 hours per position.
 
 ### Execute-mode checks
 
 - The RPC's chain id must match the config's `chain`.
 - The signer must be the managed wallet.
 - Each pass takes a lock on the state file, so two daemons cannot run passes for the same state at once.
-- If one position fails, the rest of that pass is skipped. The next pass tries again.
+- In execute mode, a failed position stops the rest of that pass, and the next pass tries again.
+- Logs, CLI errors and Telegram messages replace RPC URLs with `[rpc]` and strip control characters.
 
-State lives in `alm-state.json` in the wallet directory: recent attempts, the last compound, the managed NFT id and any open cycle. Writes are atomic. If the file cannot be read, `aero serve` refuses to start rather than reset your limits.
+State lives in `alm-state.json` in the wallet directory: recent attempts, `lastRebalanceAt`, the last compound, the managed NFT id and any open cycle. Writes are atomic. If the file cannot be read, `aero serve` refuses to start rather than reset your limits.
 
 ## Telegram notifications
 
 Set `"telegram": true` to run `buddytg notify --html` with each message. The `buddytg` CLI must be installed, set up and on your `PATH`.
 
-- In dry-run, what it would rebalance, once per intended range, and what it would compound.
+- In dry-run, what it would rebalance, once per intended range, and what it would compound, once per compound opportunity.
 - In execute mode, completed rebalances and compounds with their transaction hashes.
 - Errors, once per distinct message per position.
 
@@ -191,7 +192,7 @@ With an open cycle, status prints `manual recovery required` and the cycle, incl
 aero alm recover --id CYCLE_ID
 ```
 
-`recover` looks up receipts for every submitted transaction in the cycle's journals and prints the result. It signs nothing and restarts nothing. It takes the state lock, so stop a running `aero serve --execute` first.
+`recover` looks up receipts for every submitted transaction in the cycle's journals and prints the result. It signs nothing and restarts nothing. It takes the state lock and releases it on success, failure and interruption, so stop a running `aero serve --execute` first.
 
 ### Repair and resolve
 
@@ -207,13 +208,13 @@ aero alm resolve --id CYCLE_ID --note "Verified receipts and restaked the new po
 - no transaction is pending or has an unknown outcome,
 - the NFT to manage, from `--position-id` or else the replacement or original NFT, is a funded CL position in the same pool owned by the wallet.
 
-It then asks you to confirm, cancels unsubmitted steps, marks the cycle resolved and tracks that NFT from now on. Cooldowns and caps stay in effect. Run `aero serve --once` in dry-run before restarting with `--execute`.
+It then asks you to confirm in an interactive terminal, cancels unsubmitted steps, marks the cycle resolved and tracks that NFT from now on. Like `recover`, it releases the state lock however it ends. Cooldowns and caps stay in effect. Run `aero serve --once` in dry-run before restarting with `--execute`.
 
 `aero executions resume` refuses ALM phases. Recovery goes through `aero alm recover` and `resolve` only.
 
 ### When resolve refuses
 
-A send with no known hash, a missing or corrupt journal or state file, or a stale lock needs your own investigation of the wallet's activity. Do not delete state or lock files to force a retry.
+If a phase step is stuck in `submitting` or `submitted` with no receipt, check the wallet's activity on a block explorer and run `aero executions reconcile --id PLAN_ID --step N` with `--hash` or `--not-sent` for that phase's execution id, then run `aero alm recover` and `aero alm resolve`. A missing or corrupt journal or state file, or a stale lock, needs your own investigation of the wallet's activity. Do not delete state or lock files to force a retry.
 
 ## Disabled and experimental
 

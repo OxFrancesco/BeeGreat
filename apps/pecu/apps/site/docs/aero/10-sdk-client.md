@@ -49,7 +49,7 @@ const other = await sugar.getToken('0xTOKEN')
 
 `getToken` accepts a symbol or a contract address and returns `undefined` when nothing matches. Symbols match without regard to case, and the native token wins over an ERC-20 with the same symbol. A symbol shared by several contracts throws `Ambiguous token symbol`, so pass the address instead.
 
-`getAllTokens(listedOnly = false)` returns the chain's token catalog with the native token first. Both methods page through Sugar's token list once and cache it for 120 seconds.
+`getAllTokens(listedOnly = false)` returns the chain's deduplicated token catalog with the native token first, except on Celo where the native currency is already an ERC-20 with no wrapped contract. Because the voter whitelist behind Sugar's `listed` flag was emptied when Aerodrome and Velodrome became Aero, the SDK also treats each chain's stable token, connector tokens and built-in known tokens as listed. Both methods page through Sugar's token list once and cache it for 120 seconds.
 
 Common tokens are also available as constants, with no RPC read:
 
@@ -80,6 +80,7 @@ These read or change what a spender may take from `account`.
 | `checkTokenAllowance(token, spender)` | Current allowance as `bigint` |
 | `setTokenAllowance(token, spender, amount)` | One `approve` transaction, or `undefined` when the allowance already covers `amount` |
 | `revokeTokenAllowance(token, spender)` | An `approve(spender, 0)` transaction, or an empty list when the allowance is already zero |
+| `getSwapApprovals(token, amount)` | Up to two transactions that approve Permit2 and the swapper for an ERC-20 input |
 | `revokePermit2Allowance(token)` | Up to two transactions that clear the token's approval to Permit2 and Permit2's allowance for the swapper |
 
 ## Prices
@@ -103,7 +104,7 @@ On-chain amounts are `bigint` values in the token's smallest unit. These helpers
 | `tokenToNumber(token, amount)` | `bigint` to a JavaScript number. Use it for display, not for arithmetic |
 | `parseEther(value)` | Human amount to an 18-decimal `bigint` |
 | `floatToUint256(value, decimals)` | Human amount to `bigint` with explicit decimals, 18 by default |
-| `applySlippage(amount, slippage)` | Minimum amount after slippage. `slippage` must be between 0 and 1 |
+| `applySlippage(amount, slippage)` | Minimum amount after slippage. `slippage` must be at least 0 and below 1 |
 | `normalizeAddress(value)` | Checksummed address. Throws on invalid input |
 
 ```ts

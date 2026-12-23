@@ -28,7 +28,7 @@ Commands take the form `aero <command> [subcommand] [flags]`.
 | `stocks list`, `stocks buy`, `stocks sell` | Tokenized stocks on Base |
 | `index create`, `update`, `list`, `show`, `delete`, `rebalance` | Saved stock weights and rebalancing |
 | `wallet connect`, `create`, `restore`, `status`, `disconnect`, `remove` | The signing wallet |
-| `executions list`, `resume`, `cancel` | Plans Aero has started sending |
+| `executions list`, `resume`, `cancel`, `reconcile` | Plans Aero has started sending |
 | `serve`, `alm init`, `status`, `safe-setup`, `recover`, `resolve` | Self-hosted range rebalancing |
 | `tui` | Full-screen terminal UI |
 | `guide` | Walkthroughs printed in the terminal |

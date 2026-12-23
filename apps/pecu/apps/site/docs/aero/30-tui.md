@@ -10,7 +10,7 @@ group: TUI
 aero tui
 ```
 
-The TUI needs an interactive terminal. It opens on Base with the active wallet from [Wallets](/docs/aero/wallets), if there is one. Chain reads run in a background worker so the screen stays responsive. On start and after a chain or wallet change, Aero warms the slow scans in the background: the token list, swap pools, prices, all pools, the latest epochs and your positions. On Base and OP Mainnet it also starts the Dune and DefiLlama loads for Analytics.
+The TUI needs an interactive terminal. It opens on Base with the active wallet from [Wallets](/docs/aero/wallets), if there is one. Chain reads run in a background worker so the screen stays responsive. On start and after a chain or wallet change, Aero warms the slow scans in the background: the token list, swap pools, prices, all pools, the latest epochs and your positions. On Base and OP Mainnet it also starts the DefiLlama load for Analytics. Dune SQL queries cost credits, so they start only when you open or refresh Analytics.
 
 The status bar at the bottom shows the key hints for the screen, the current chain and the wallet's short address and source, or "no wallet".
 
@@ -18,11 +18,11 @@ The status bar at the bottom shows the key hints for the screen, the current cha
 
 | Key | Action |
 | --- | --- |
-| `ctrl+k` or `ctrl+p` | Open the command palette |
-| Esc | Go back, or close the open dialog |
+| `ctrl+k` or `ctrl+p` | Open the command palette. While a broadcast runs, Aero shows a warning instead. |
+| Esc | Go back, close the open dialog, cancel a slow request or cancel a wallet pairing. Waits while a broadcast runs. |
 | `ctrl+r` | Reload a list, rerun a result, or run the form |
 | Enter | Open the selected item. On a token, pool or position field, open a picker. |
-| `j` | Toggle raw JSON on a result or plan screen |
+| `j` | Toggle raw JSON on a result or plan screen. On menus and lists without a text filter, `j` and `k` move down and up. |
 | `o` | Open a sort picker on the Stocks screen and the Analytics Trade tab |
 | `ctrl+c` | Quit. During a broadcast the first press warns and a second press within 3 seconds quits. |
 
@@ -81,7 +81,7 @@ The top box shows the active wallet and its source. The menu offers:
 - Disconnect wallet, when a browser or WalletConnect wallet is active.
 - Remove local wallet, when one is stored, after a confirmation.
 
-While a browser pairing waits, Esc cancels it. A WalletConnect pairing cannot be cancelled with Esc.
+While a browser or WalletConnect pairing waits, Esc cancels it. Cancelling a WalletConnect pairing closes the relay client so the QR code stops working, and disconnects any approval that still arrives. Use the arrow keys to scroll pairing output. If the stored local wallet file cannot be read, the screen reports the problem so you can restore or remove it.
 
 ## Command palette
 
@@ -91,11 +91,11 @@ While a browser pairing waits, Esc cancels it. A WalletConnect pairing cannot be
 - A form for every other action, tagged `tx` or `read`: Positions, Pools, Latest epochs, Epoch history, Withdraw, Stake, Unstake, Claim emissions, Claim fees, Buy stock, Sell stock and Rebalance index. Positions and Pools here are plain forms, next to the list screens of the same name from the home menu.
 - Switch chain, Home and Quit.
 
-In any list dialog, type to filter, move with the arrow keys or `ctrl+p` and `ctrl+n`, jump with Page Up and Page Down, pick with Enter and close with Esc. Confirmation dialogs also accept `y` and `n`.
+In any list dialog, type to filter, move with the arrow keys or `ctrl+p` and `ctrl+n`, jump with Page Up and Page Down, pick with Enter and close with Esc. Confirmation dialogs also accept `y` and `n`. While a broadcast is running, the palette refuses to open so you stay on the broadcast screen.
 
 ## Switching chains
 
-Press `c` on Home, or pick Switch chain in the palette. The list has all ten supported chains. Switching resets open forms and reloads data for the new chain.
+Press `c` on Home, or pick Switch chain in the palette. The list has all ten supported chains. Aero blocks chain switching during a broadcast. Switching resets open forms, clears the previous chain's Analytics numbers and reloads data for the new chain.
 
 ## Forms and More options
 
@@ -107,7 +107,7 @@ Forms come from the same parameter list as the CLI flags, so the fields match `a
 | Space, left, right | Toggle an on/off field, or cycle a choice field |
 | Enter | Open the picker on token, pool and position fields. Otherwise move to the next field, and on the last field run the form. |
 | `ctrl+r` | Run the form from any field |
-| Esc | Back |
+| Esc | Back, or cancel a running request and return to the form |
 
 Required fields end in `*`. The line under the form explains the active field.
 
@@ -121,13 +121,14 @@ A read shows a readable result. `j` switches to JSON, and `ctrl+r` or Enter runs
 
 ## Plans and signing
 
-A transaction form needs a wallet. Running it builds the plan and shows a summary box, then each step as `approve` or `execute` with its target address, and a reminder that signing sends real transactions on the current chain.
+A transaction form needs a wallet. Running it builds the plan and shows a scrollable summary box, then each step as `approve` or `execute` with its target address and any native token amount it sends, plus a reminder that signing sends real transactions on the current chain.
 
-- Enter signs and broadcasts. A local wallet asks for its passphrase first. A browser or WalletConnect wallet asks you to approve each step in the wallet.
+- Up and down scroll the plan review.
+- Enter signs and broadcasts. Pressing Enter twice starts one broadcast. A local wallet asks for its passphrase first. A browser or WalletConnect wallet asks you to approve each step in the wallet.
 - `j` shows the raw plan JSON.
 - Esc goes back to the form.
 
-During the broadcast the screen logs each step. When it finishes, it lists the confirmed hashes and Enter returns to the previous screen. If the chain or wallet changed after the plan was built, Aero refuses to sign and asks you to rebuild it. Sending uses the same execution journal as the CLI. See [Transactions](/docs/aero/transactions).
+During the broadcast the screen logs each step. While the broadcast runs, Esc and the command palette wait, and `ctrl+c` warns first and quits on a second press within 3 seconds. When it finishes, it lists the confirmed hashes and Enter returns to the previous screen. If the chain or wallet changed after the plan was built, Aero refuses to sign and asks you to rebuild it. Sending uses the same execution journal as the CLI. See [Transactions](/docs/aero/transactions).
 
 ## Disk snapshots
 
@@ -143,7 +144,7 @@ Quotes and transaction plans never use snapshots. They always read live chain st
 
 ## RPC endpoints and speed
 
-The TUI reads through the same RPC settings as the CLI. With only public endpoints, it keeps request concurrency at 5 and warms scans one after another to stay under rate limits. When any `SUGAR_RPC_URI` variable is set, such as `SUGAR_RPC_URI_8453`, it raises concurrency to 16 and runs the warm-up scans in parallel. `SUGAR_THREADING_MAX_WORKERS` sets the concurrency yourself.
+The TUI reads through the same RPC settings as the CLI. With only public endpoints, it keeps request concurrency at 5 and warms scans one after another to stay under rate limits. When you set `SUGAR_RPC_URI_<chainId>` for a chain, or `SUGAR_RPC_URI` for all chains, Aero raises that chain's concurrency to 16 and runs its warm-up scans in parallel. `SUGAR_THREADING_MAX_WORKERS` sets the concurrency yourself.
 
 For faster quotes, the TUI tries the 128 shortest candidate routes in batches of 32, and caches prices for 30 seconds. The CLI tries up to 3000 routes. `SUGAR_QUOTE_MAX_PATHS`, `SUGAR_QUOTE_BATCH_SIZE` and `SUGAR_PRICING_CACHE_TIMEOUT_SECONDS` override these values.
 

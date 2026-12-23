@@ -269,8 +269,10 @@ always prints the unsigned plan. Without a wallet the CLI prints unsigned
 JSON. Local signing adds a 25% margin over the node's gas estimate, because
 swap gas moves with pool state between the estimate and inclusion.
 Preparation (nonce, gas, fees) retries with backoff for about a minute before
-the CLI reports the failure and leaves the step ready for `aero executions
-resume`.
+the CLI reports the failure and resets the step to ready. If no step in the plan
+was sent yet, the plan cancels automatically; otherwise the step stays ready for
+`aero executions resume`. Local signing saves each transaction hash to the
+journal before broadcasting so a lost RPC reply can still be checked on-chain.
 
 For Rabby, open `aero tui`, choose **Wallet → Connect browser wallet**, then
 select **Connect Rabby Wallet** on the page Aero opens. Approve the connection
@@ -291,7 +293,8 @@ origin and a random session token, and accepts one browser tab. Account changes
 or wallet disconnects end the authorization. Every transaction checks the sender
 and network and includes the reviewed chain ID. Lost connections and timeouts
 never automatically replay requests. If an approval was pending, check wallet
-activity before retrying because it may already have been submitted.
+activity and run `aero executions reconcile --id <id> --step <n>` with
+`--hash <0x...>` or `--not-sent` before resuming or cancelling.
 
 Wallet security: browser and WalletConnect wallets sign in-app, so no key material ever
 reaches the CLI. Local wallets keep the mnemonic sealed with scrypt +
@@ -320,8 +323,9 @@ aero alm status          # tick, range, and gate status per managed position
 
 Safety: dry-run is the default; `--execute` requires the local encrypted
 wallet (WalletConnect cannot approve unattended); every phase is simulated
-via `eth_simulateV1` before signing (an RPC without it blocks broadcasting
-unless `--allow-unsimulated`); rebalances pass a Mellow-style TWAP deviation
+via `eth_simulateV1` before signing (an RPC outage always stops the phase, and
+`--allow-unsimulated` applies only when the RPC reports it does not support
+`eth_simulateV1`); rebalances pass a Mellow-style TWAP deviation
 guard, a per-position cooldown, and a rolling daily cap persisted in
 `alm-state.json`; `"telegram": true` sends buddytg push notifications.
 `AERO_ALM_CONFIG` overrides the config path. See `aero guide alm`.
@@ -361,8 +365,9 @@ aero alm resolve --id <cycle-id> --note "Verified receipts and repaired the posi
 
 `recover` only reads receipts. Repair partial positions manually before
 confirming `resolve`, which cancels unsubmitted remainder and keeps attempt
-limits. Pending submissions or unknown outcomes without a hash block resolution.
-Those require operator investigation; the daemon never guesses that a send failed.
+limits. Pending submissions or unknown outcomes block resolution until you inspect
+wallet activity and run `aero executions reconcile --id <execution-id> --step <n>`
+with `--hash` or `--not-sent`. The daemon never guesses that a send failed.
 Missing/corrupt journals and stale process locks also require review. Do not
 clear state or locks to retry blindly. Automatic phase resumption, multi-host
 coordination and concurrent external trading in the managed wallet are unsupported.

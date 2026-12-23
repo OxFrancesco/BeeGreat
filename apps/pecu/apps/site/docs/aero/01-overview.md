@@ -17,6 +17,9 @@ The SDK is a TypeScript port of the Velodrome Python Sugar SDK. It uses Viem to 
 > [!WARNING]
 > Aero is early beta software built with AI coding agents. Transactions it helps you build are real and cannot be undone. A wrong amount, token, approval or network can lose funds. Review every unsigned plan, start with small amounts, and use a wallet that holds only what you can afford to lose.
 
+> [!NOTE]
+> In October 2026 Aerodrome and Velodrome became [Aero](https://app.aero.xyz/docs/security/) on new contracts. This SDK reads and trades on the earlier contracts, where voting and emissions have stopped. DefiLlama's figures now cover all of Aero on every chain.
+
 ## The SDK never signs
 
 Read methods return typed data. Write methods return an ordered list of unsigned transactions shaped `{ from, to, data, value }`, with any approvals before the final action. The SDK has no private key input and never broadcasts anything. You sign and send the list yourself, in order.

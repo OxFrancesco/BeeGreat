@@ -92,7 +92,7 @@ Open `aero tui` and pick Stocks or Indices from the home menu. The Stocks screen
 
 | Stocks key | Action |
 | --- | --- |
-| up, down | Select a stock |
+| up, down, `k`, `j` | Select a stock |
 | `b` or Enter | Open the Buy stock form for the selected stock |
 | `s` | Open the Sell stock form |
 | `h` | Show only stocks you hold. Needs a wallet. |
@@ -105,7 +105,7 @@ The Indices screen lists saved indices with a weight bar per stock. Enter edits 
 
 | Editor key | Action |
 | --- | --- |
-| up, down | Move between the name row and the stocks |
+| up, down, `k`, `j` | Move between the name row and the stocks |
 | Enter | Name a new index, or type an exact weight for the selected stock |
 | Space | Add the selected stock at 1%, or remove it |
 | left, right | Lower or raise the weight by 1% |

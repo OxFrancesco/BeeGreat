@@ -42,7 +42,7 @@ A plan expires 10 minutes after it is built. If you leave the prompt open longer
 
 If a step reverts, Aero stops. Steps that already confirmed, usually approvals, stay on chain.
 
-The TUI follows the same flow. The plan screen shows the summary and each step's target address, Enter signs, and `j` shows the raw plan. See [TUI](/docs/aero/tui#plans-and-signing).
+The TUI follows the same flow. The plan screen scrolls, shows the summary and each step's target address plus any native token value sent, Enter signs, and `j` shows the raw plan. See [TUI](/docs/aero/tui#plans-and-signing).
 
 ## Flags that change the flow
 
@@ -72,7 +72,8 @@ These apply to the local wallet. Browser and WalletConnect wallets estimate gas 
 
 - Aero adds 25% to the node's gas estimate, because swap gas can change between the estimate and inclusion.
 - Preparing a transaction reads the nonce, gas and fees. If that fails, Aero retries up to 6 times with a delay that starts at 2 seconds and doubles, about a minute in total.
-- If preparation still fails, Aero stops with "Local transaction preparation failed before broadcast after 6 attempts" and the reason. Nothing was sent for that step, and it stays ready for `aero executions resume`.
+- If preparation still fails, Aero stops with "Local transaction preparation failed before broadcast after 6 attempts" and the reason. Nothing was sent for that step, so it resets to `ready`. If no step in the plan went out yet, Aero cancels the plan automatically. If an earlier step already confirmed, the step stays `ready` for `aero executions resume`.
+- After signing locally, Aero computes the transaction hash and saves it to the journal before calling the RPC. If saving the hash fails, nothing is broadcast. If the RPC then fails to accept the signed transaction, the step stays `submitted` with that hash so `aero executions resume` can check whether it landed without resending.
 
 Receipts are read from the chain's RPC. Set `SUGAR_RPC_URI_<chainId>` to your own endpoint if the public one rate-limits or refuses receipt reads.
 
@@ -90,7 +91,7 @@ Before the first send, Aero saves the plan as `executions/<id>.json` in the wall
 
 An execution is `active`, `complete`, `failed` after a revert, or `cancelled`.
 
-While an execution for a wallet and chain is `active`, Aero refuses to start another plan for that wallet on that chain with "Wallet has an unresolved execution; inspect and resume it before starting another plan". A lock file, `<chainId>-<address>.lock` in the same directory, stops two Aero processes from sending for the same wallet at once.
+While an execution for a wallet and chain is `active`, Aero refuses to start another plan for that wallet on that chain with "Wallet has an unresolved execution; inspect and resume it before starting another plan". If a plan fails before any step goes out, with every step still `ready`, Aero marks the execution `cancelled` automatically so it does not block the wallet. A lock file, `<chainId>-<address>.lock` in the same directory, stops two Aero processes from sending for the same wallet at once. Aero releases the lock on exit and on `SIGINT`, `SIGTERM` and `SIGHUP`.
 
 ## Executions commands
 
@@ -118,7 +119,19 @@ ALM phases cannot be resumed here. Use [ALM recovery](/docs/aero/alm#recovery).
 aero executions cancel --id PLAN_ID
 ```
 
-Cancel marks the remaining unsubmitted steps of an `active` execution as cancelled, after a confirmation. It refuses while any step is `submitting` or `submitted`. Confirmed transactions stay on chain.
+Cancel marks the remaining unsubmitted steps of an `active` execution as cancelled, after a confirmation in an interactive terminal. It refuses while any step is `submitting` or `submitted` and points you to `aero executions reconcile`. Aero takes the wallet lock only after you confirm and aborts if the execution changed while you were deciding. Confirmed transactions stay on chain.
+
+### Reconcile
+
+```sh
+aero executions reconcile --id PLAN_ID --step 1 --hash 0x...
+aero executions reconcile --id PLAN_ID --step 1 --not-sent
+```
+
+Reconcile updates a `submitting` or `submitted` step in an `active` execution, based on what you verified in your wallet or on a block explorer. Step numbers start at 1. Pass either `--hash` or `--not-sent`, never both. Aero prints the chain, sender and step transaction, asks you to confirm in an interactive terminal, then takes the wallet lock and aborts if the execution changed while you were deciding.
+
+- With `--hash`, Aero checks that the value is a 32-byte `0x` hash and is not already recorded on another step. It looks up the transaction on the RPC and warns if the RPC does not know it or if its sender, target, value or data differs from the step. After you confirm, Aero records the step as `submitted` with that hash so `aero executions resume` can check its receipt.
+- With `--not-sent`, Aero checks the RPC when the step already has a recorded hash and refuses if the network knows that transaction. Otherwise it warns that resuming a sent step can send it twice, asks you to confirm, and resets the step to `ready` so you can run `aero executions resume` or `aero executions cancel`.
 
 ## After an uncertain or lost submission
 
@@ -128,11 +141,12 @@ Cancel marks the remaining unsubmitted steps of an `active` execution as cancell
 | What you see | Step state | What to do |
 | --- | --- | --- |
 | "Execution outcome unknown; resume PLAN_ID to check ... without resending" | `submitted` with a hash | Run `aero executions resume --id PLAN_ID`. It waits for that receipt and continues. |
-| "Local transaction preparation failed before broadcast", or the wallet rejected the request | `ready` | Resume within 10 minutes of building the plan, or cancel and run the command again. |
-| "Plan expired; cancel unsubmitted steps and build a new plan" | `ready` | Run `aero executions cancel`, then run the command again. The new plan skips approvals whose allowance is still enough. |
-| "Submission outcome unknown; this execution is blocked until reconciled", or a browser tab closed or timed out while an approval was open | `submitting` | Look up the sender's recent transactions on a block explorer. Aero has no hash for this step, and neither resume nor cancel will act on it. The execution stays active and blocks new plans for that wallet on that chain. |
-| "Receipt belongs to a replacement transaction" | `submitted` | The wallet replaced the transaction, for example by speeding it up. Check the replacement on a block explorer before doing anything else. |
+| "The RPC did not accept ... It may still have been sent; run aero executions resume --id PLAN_ID" | `submitted` with a hash | Run `aero executions resume --id PLAN_ID` to check whether the transaction landed. If you confirmed the network never received it, run `aero executions reconcile --id PLAN_ID --step N --not-sent`. |
+| "Local transaction preparation failed before broadcast", or the wallet refused the step | `ready` | If no earlier step was sent, Aero cancelled the plan automatically, so run the command again. If an earlier step already confirmed, resume within 10 minutes or cancel the remaining steps and run the command again. |
+| "Plan expired; cancel unsubmitted steps and build a new plan" | `ready` | Run `aero executions cancel --id PLAN_ID`, then run the command again. The new plan skips approvals whose allowance is still enough. |
+| "Submission outcome unknown; check the wallet activity, then run aero executions reconcile ...", or a browser tab closed or timed out while an approval was open | `submitting` | Look up the sender's recent transactions on a block explorer. If the transaction went out, run `aero executions reconcile --id PLAN_ID --step N --hash 0x...` and then `aero executions resume --id PLAN_ID`. If it was never sent, run `aero executions reconcile --id PLAN_ID --step N --not-sent`, then `resume` or `cancel`. |
+| "Receipt belongs to a replacement transaction" | `submitted` | The wallet replaced the transaction, for example by speeding it up. Check the replacement on a block explorer, then record its hash with `aero executions reconcile --id PLAN_ID --step N --hash 0x...` before resuming. |
 | A step "reverted on-chain" | `reverted` | The execution is failed. Review the receipts, then build a new plan. |
-| "Execution is locked. Stop overlapping Aero processes and inspect ..." | unchanged | Another Aero process is sending for this wallet. If none is running, a crashed process left the lock file. Confirm no Aero process is running, remove that lock file, then run `aero executions list`. |
+| "Execution is locked. Stop overlapping Aero processes and inspect ..." | unchanged | Another Aero process is sending for this wallet. Aero releases the lock on normal exit and termination signals, so a leftover lock means an uncatchable crash. Confirm no Aero process is running, remove that lock file, then run `aero executions list`. |
 
-In the TUI, `ctrl+c` during a broadcast shows a warning first. A second press within 3 seconds quits anyway, which can leave a step `submitting`.
+In the TUI, `ctrl+c` during a broadcast shows a warning first. A second press within 3 seconds quits anyway, which can leave a step `submitting` for an external wallet or `submitted` for a local wallet.

@@ -67,7 +67,7 @@ aero wallet connect
 
 Aero prints a QR code and the `wc:` URI. Scan the code with your wallet app, or paste the URI into a wallet that accepts WalletConnect links. The pairing asks for `eth_sendTransaction` on the chain from `--chain`, Base by default, and offers the other supported chains as optional. `aero wallet status` lists the chains your wallet approved.
 
-Every transaction is approved in the wallet app, including with `--yes`. A rejection in the app leaves the step unsent, so it can be retried. If the session expires, is deleted from the wallet, or the wallet changes account, Aero drops the local session and you pair again. The TUI can pair over WalletConnect from its Wallet screen, but Esc does not cancel that pairing.
+Every transaction is approved in the wallet app, including with `--yes`. A rejection in the app resets that step to unsent. If no step in the plan went out yet, Aero cancels the plan automatically so the wallet is not blocked. If an earlier step already confirmed, the plan stays active so you can resume or cancel the rest. If the session expires, is deleted from the wallet, or the wallet changes account, Aero drops the local session and you pair again. In the TUI, Esc cancels a waiting WalletConnect pairing by closing the relay client so the QR code stops working, and disconnects any approval that still arrives.
 
 Aero ships a public WalletConnect project id. Set `WALLETCONNECT_PROJECT_ID` to use your own.
 
@@ -121,7 +121,7 @@ aero wallet remove
 
 ## Files
 
-The wallet directory is `~/.config/sugar-ts` unless `SUGAR_WALLET_DIR` is set. Aero creates it with mode 0700.
+The wallet directory is `~/.config/sugar-ts` unless `SUGAR_WALLET_DIR` is set. Aero creates it with mode 0700, tightens an existing directory to 0700, and replaces wallet files atomically with mode 0600.
 
 | Path | Contents |
 | --- | --- |

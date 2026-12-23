@@ -132,7 +132,7 @@ if (!pool) throw new Error('pool not found')
 const plan = await sugar.incentivizePool(pool, BaseChain.usdc, parseTokenUnits(BaseChain.usdc, '50'))
 ```
 
-`incentivizePool(pool, token, amount)` finds the pool's incentive reward contract, adds an ERC-20 approval when the allowance is too low, and returns the `notifyRewardAmount` transaction. The pool needs a gauge, the token must be on the client's chain and the amount must be positive. A native token entry resolves to its wrapped contract, so the plan spends WETH, not ETH.
+`incentivizePool(pool, token, amount)` finds the pool's incentive reward contract, adds an ERC-20 approval when the allowance is too low, and returns the `notifyRewardAmount` transaction. The pool needs a gauge, the token must be on the client's chain and the amount must be positive. The token must be an ERC-20. Passing a native token entry throws, so pass the wrapped token such as WETH instead.
 
 On Base, the reward contract reverts for a token the Voter has not whitelisted unless the token is already a reward for that pool.
 

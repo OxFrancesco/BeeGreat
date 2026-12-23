@@ -58,7 +58,7 @@ The last transaction calls `execute` on the chain's swapper contract, a universa
 
 ### Slippage
 
-`slippage` is a fraction between 0 and 1, so `0.005` means 0.5%. When you leave it out, the client uses the chain's `swapSlippage` setting, which is `0.01` unless you change it with `settings.swapSlippage`, `SUGAR_SWAP_SLIPPAGE_<chainId>` or `SUGAR_SWAP_SLIPPAGE`. Values outside 0 to 1 throw.
+`slippage` is a fraction of at least 0 and below 1, so `0.005` means 0.5%. When you leave it out, the client uses the chain's `swapSlippage` setting, which is `0.01` unless you change it with `settings.swapSlippage`, `SUGAR_SWAP_SLIPPAGE_<chainId>` or `SUGAR_SWAP_SLIPPAGE`. Values below 0 or from 1 upward throw.
 
 ### Approvals in the plan
 
@@ -79,7 +79,7 @@ Both approvals are for the exact input amount, never unlimited. When the output 
 
 ### Basket swaps
 
-`swapBasketFromQuotes(quotes, slippage?)` joins several quotes into one `execute` call. The [stock actions](/docs/aero/sdk-stocks) use it. Every input must be an ERC-20. Approvals cover the total input per token, and if any leg fails the whole transaction reverts. Here `slippage` must be at least 0 and below 1.
+`swapBasketFromQuotes(quotes, slippage?)` joins several quotes into one `execute` call. The [stock actions](/docs/aero/sdk-stocks) use it. Every input must be an ERC-20. Approvals cover the total input per token, and if any leg fails the whole transaction reverts.
 
 ## Lower-level helpers
 
