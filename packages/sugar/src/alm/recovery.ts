@@ -55,6 +55,9 @@ export function resolveAlmCycle(cycle: AlmCycle, journals: ExecutionJournal[], s
         throw new Error('Cannot resolve an unknown or pending submission; inspect wallet activity and reconcile first')
       }
     }
+    if (current.some((entry, index) => JSON.stringify(entry.steps) !== JSON.stringify(journals[index].steps))) {
+      throw new Error('The cycle changed while you were deciding; review it again')
+    }
     for (const journal of current) {
       if (journal.status === 'active') store.save({ ...journal, status: 'cancelled' })
     }

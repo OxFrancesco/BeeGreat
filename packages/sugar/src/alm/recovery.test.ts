@@ -113,6 +113,8 @@ describe('ALM receipt-only recovery', () => {
     const journals = await reconcileAlmCycle(f.cycle, f.store, receiptClient('pending'))
     f.store.save({ plan: f.plan, status: 'active', steps: [{ kind: 'submitting' }] })
     expect(() => resolveAlmCycle(f.cycle, journals, f.store, 'reviewed')).toThrow('unknown or pending')
+    f.store.save({ plan: f.plan, status: 'failed', steps: [{ kind: 'reverted', hash }] })
+    expect(() => resolveAlmCycle(f.cycle, journals, f.store, 'reviewed')).toThrow('while you were deciding')
   })
 
   test('rejects mismatched chain or wallet bindings and missing journals', async () => {
