@@ -1,3 +1,4 @@
+import type { ScrollBoxRenderable } from '@opentui/core'
 import { useKeyboard } from '@opentui/react'
 import { useEffect, useRef, useState } from 'react'
 import { formatCliError } from '../../cli'
@@ -7,13 +8,15 @@ import { ConfirmDialog, PromptDialog } from '../dialogs'
 import { equalWeights, indexAllocations } from '../index-weights'
 import { useApp } from '../store'
 import { theme } from '../theme'
-import { ScreenFrame } from '../widgets'
+import { ENTER, ScreenFrame, useFollowRow } from '../widgets'
 
 export function IndicesScreen() {
   const app = useApp()
   const [indices, setIndices] = useState<StockIndex[]>([])
   const [selected, setSelected] = useState(0)
   const selectedRef = useRef(0)
+  const scroll = useRef<ScrollBoxRenderable>(null)
+  useFollowRow(scroll, selected)
   const reload = () => {
     try { setIndices(listIndices()); selectedRef.current = 0; setSelected(0) }
     catch (cause) { app.toast('error', 'Cannot read indices', formatCliError(cause)) }
@@ -26,11 +29,11 @@ export function IndicesScreen() {
     if (key.name === 'n') return app.push({ name: 'index_editor' })
     const item = indices[selectedRef.current]
     if (!item) return
-    if (key.name === 'up' || key.name === 'down') {
-      selectedRef.current = (selectedRef.current + (key.name === 'down' ? 1 : indices.length - 1)) % indices.length
+    if (['up', 'k', 'down', 'j'].includes(key.name)) {
+      selectedRef.current = (selectedRef.current + (key.name === 'down' || key.name === 'j' ? 1 : indices.length - 1)) % indices.length
       return setSelected(selectedRef.current)
     }
-    if (key.name === 'return') return app.push({ name: 'index_editor', index: item })
+    if (ENTER.has(key.name)) return app.push({ name: 'index_editor', index: item })
     if (key.name === 'r') {
       app.setChain(STOCK_CHAIN)
       return app.push({ name: 'action', action: 'index_rebalance', preset: { allocations: item.allocations } })
@@ -48,14 +51,16 @@ export function IndicesScreen() {
   })
   return <ScreenFrame title="Indices" hints={[{ key: '↑↓', label: 'index' }, { key: 'enter', label: 'edit' }, { key: 'r', label: 'rebalance' }, { key: 'n', label: 'new' }, { key: 'd', label: 'delete' }, { key: 'esc', label: 'back' }]}>
     {indices.length === 0 ? <text fg={theme.textMuted}>No saved indices. Press n to choose stocks and weights.</text> : null}
-    {indices.map((item, index) => (
-      <box key={item.name} height={1}>
-        <text fg={selected === index ? theme.primary : theme.text}>{selected === index ? '› ' : '  '}{item.name}</text>
-      </box>
-    ))}
-    <box height={1} />
+    <scrollbox ref={scroll} flexGrow={1} maxHeight={indices.length} minHeight={0} verticalScrollbarOptions={{ visible: false }}>
+      {indices.map((item, index) => (
+        <box key={item.name} height={1}>
+          <text fg={selected === index ? theme.primary : theme.text}>{selected === index ? '› ' : '  '}{item.name}</text>
+        </box>
+      ))}
+    </scrollbox>
+    <box height={1} flexShrink={0} />
     {current ? parseAllocations(current.allocations).map(({ stock, weightBps }) => (
-      <box key={stock.symbol} height={1}>
+      <box key={stock.symbol} height={1} flexShrink={0}>
         <text fg={theme.text}>{stock.symbol.padEnd(10)}<span fg={theme.primary}>{'━'.repeat(Math.round(weightBps / 400)).padEnd(25)}</span>{String(weightBps / 100).padStart(6)}%</text>
       </box>
     )) : null}
@@ -68,13 +73,16 @@ export function IndexEditorScreen(props: { index?: StockIndex }) {
   const [weights, setWeights] = useState(() => new Map(props.index ? parseAllocations(props.index.allocations).map(({ stock, weightBps }) => [stock.symbol, weightBps]) : []))
   const [selected, setSelected] = useState(0)
   const selectedRef = useRef(0)
+  const scroll = useRef<ScrollBoxRenderable>(null)
+  // Row 0 is the name, above the list.
+  useFollowRow(scroll, Math.max(0, selected - 1))
   const total = [...weights.values()].reduce((sum, weight) => sum + weight, 0)
   const originalSymbols = new Set(props.index ? parseAllocations(props.index.allocations).map(({ stock }) => stock.symbol) : [])
   useKeyboard((key) => {
     if (app.dialogOpen) return
     if (key.name === 'escape') return app.pop()
-    if (key.name === 'up' || key.name === 'down') {
-      selectedRef.current = (selectedRef.current + (key.name === 'down' ? 1 : STOCKS.length)) % (STOCKS.length + 1)
+    if (['up', 'k', 'down', 'j'].includes(key.name)) {
+      selectedRef.current = (selectedRef.current + (key.name === 'down' || key.name === 'j' ? 1 : STOCKS.length)) % (STOCKS.length + 1)
       return setSelected(selectedRef.current)
     }
     if (key.name === 's' || key.name === 'r') {
@@ -109,7 +117,7 @@ export function IndexEditorScreen(props: { index?: StockIndex }) {
       })
       return
     }
-    if (key.name !== 'return') return
+    if (!ENTER.has(key.name)) return
     if (selectedRef.current === 0) {
       if (props.index) return
       return app.openDialog((close) => <PromptDialog title="Index name" placeholder="my-index" close={close} onSubmit={setName} />)
@@ -123,7 +131,7 @@ export function IndexEditorScreen(props: { index?: StockIndex }) {
   return <ScreenFrame title={props.index ? 'Edit index' : 'Create index'} hints={[{ key: '↑↓', label: 'field' }, { key: 'enter', label: 'edit' }, { key: 's', label: 'save' }, { key: 'r', label: 'save & rebalance' }, { key: 'esc', label: 'cancel' }]}>
     <text fg={selected === 0 ? theme.primary : theme.text}>Name  {name || 'Press Enter to name your index'}</text>
     <box height={1} />
-    <scrollbox flexGrow={1} minHeight={0}>
+    <scrollbox ref={scroll} flexGrow={1} minHeight={0}>
       {STOCKS.map((stock, index) => <box key={stock.symbol} height={1} backgroundColor={selected === index + 1 ? theme.backgroundElement : undefined}>
         <text fg={selected === index + 1 ? theme.primary : theme.text}>{stock.symbol.padEnd(9)}{stock.name.padEnd(12)}<span fg={theme.primary}>{'━'.repeat(Math.round((weights.get(stock.symbol) ?? 0) / 500)).padEnd(20)}</span>{String((weights.get(stock.symbol) ?? 0) / 100).padStart(6)}%{(weights.get(stock.symbol) ?? 0) === 0 && (weights.has(stock.symbol) || originalSymbols.has(stock.symbol)) ? ' exit' : ''}</text>
       </box>)}

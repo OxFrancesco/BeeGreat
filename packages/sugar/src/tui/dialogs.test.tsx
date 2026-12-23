@@ -1,7 +1,25 @@
 import { expect, test } from 'bun:test'
 import { testRender } from '@opentui/react/test-utils'
 import { act } from 'react'
-import { SelectDialog } from './dialogs'
+import { PromptDialog, SelectDialog } from './dialogs'
+
+test('a masked prompt submits what was typed and pasted in the same batch, once', async () => {
+  const submitted: string[] = []
+  const ui = await testRender(<PromptDialog title="Passphrase" mask close={() => {}} onSubmit={(value) => { submitted.push(value) }} />, { width: 80, height: 24 })
+  try {
+    await ui.renderOnce()
+    await act(async () => {
+      await ui.mockInput.typeText('my ')
+      await ui.mockInput.pasteBracketedText('secret\r\nwords\r\n')
+      await ui.mockInput.typeText('!')
+      ui.mockInput.pressEnter()
+      ui.mockInput.pressEnter()
+    })
+    expect(submitted).toEqual(['my secret words!'])
+  } finally {
+    await act(async () => { ui.renderer.destroy() })
+  }
+})
 
 test('filtering after navigation selects the highlighted first match', async () => {
   let picked = ''

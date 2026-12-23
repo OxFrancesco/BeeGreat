@@ -1,13 +1,15 @@
-import { TextAttributes } from '@opentui/core'
+import { TextAttributes, type ScrollBoxRenderable } from '@opentui/core'
 import { useKeyboard } from '@opentui/react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { formatEther } from 'viem'
 import { formatCliError } from '../../cli'
+import { getChainSettings } from '../../config'
 import { isSugarTxAction, type SugarAction, type SugarParameters } from '../../contracts'
 import { acceptsWallet } from '../../action-schema'
 import { toTokenChoice } from '../../token-catalog'
-import { createExecutionPlan, extractPlanSteps, localMnemonicSigner, renderPlanSummary, sendPlan, type ExecutionPlan, type PlanSigner, type PlanStep } from '../../send'
+import { createExecutionPlan, extractPlanSteps, localMnemonicSigner, renderPlanSummary, sendPlan, terminalScalar, type ExecutionPlan, type PlanSigner, type PlanStep } from '../../send'
 import type { SugarJson, Token } from '../../types'
-import { loadLocalWallet, openSecret } from '../../wallet'
+import { loadLocalWallet, openSecret, type LocalWalletRecord } from '../../wallet'
 import { externalWalletSigner } from '../../external-wallet-signer'
 import { SelectDialog, PromptDialog, type SelectItem } from '../dialogs'
 import { ANY, actionFields, actionTitle, buildParameters, initialValues, POOL_IS_CL, visibleFields, type FieldSpec, type FormValues } from '../fields'
@@ -16,7 +18,7 @@ import { humanizeResult } from '../humanize'
 import { clearTuiPrefetch, POOLS_BROWSE_PARAMETERS, runTuiAction, tuiTokenCatalog } from '../sugar'
 import { theme } from '../theme'
 import { useApp } from '../store'
-import { ScreenFrame, Spinner } from '../widgets'
+import { ENTER, ScreenFrame, Spinner, useFollowRow } from '../widgets'
 
 type Plan = { result: SugarJson; steps: PlanStep[]; summary: string; execution: ExecutionPlan }
 type Phase =
@@ -27,8 +29,6 @@ type Phase =
   | { kind: 'broadcast' }
   | { kind: 'sent'; hashes: string[] }
 
-const ENTER = new Set(['return', 'enter', 'linefeed'])
-
 function presetValues(fields: FieldSpec[], preset?: SugarParameters): FormValues {
   const values = initialValues(fields)
   for (const field of fields) {
@@ -36,6 +36,7 @@ function presetValues(fields: FieldSpec[], preset?: SugarParameters): FormValues
     if (value === undefined) continue
     values[field.name] = field.kind === 'boolean' ? value === true : String(value)
   }
+  if (preset?.[POOL_IS_CL] === true) values[POOL_IS_CL] = true
   return values
 }
 
@@ -83,8 +84,8 @@ function LinesView(props: { lines: string[]; focused: boolean; mutedFirst?: bool
   return (
     <scrollbox focused={props.focused} flexGrow={1} minHeight={0}>
       {props.lines.map((line, index) => (
-        <text key={index} fg={props.mutedFirst && index === 0 ? theme.textMuted : theme.text} wrapMode="none" selectable>
-          {line === '' ? ' ' : line}
+        <text key={index} fg={props.mutedFirst && index === 0 ? theme.textMuted : theme.text} wrapMode={props.mutedFirst ? 'none' : 'char'} selectable>
+          {line === '' ? ' ' : terminalScalar(line)}
         </text>
       ))}
     </scrollbox>
@@ -116,6 +117,20 @@ export function ActionScreen(props: { action: SugarAction; preset?: SugarParamet
   const [values, setValues] = useState<FormValues>(() => presetValues(allFields, props.preset))
   const [index, setIndex] = useState(0)
   const [phase, setPhase] = useState<Phase>({ kind: 'form' })
+  // One input chunk can carry several keys (typing + enter, a double enter).
+  // The refs are the live state for handlers; React state only renders it.
+  const valuesRef = useRef(values)
+  const indexRef = useRef(0)
+  const phaseRef = useRef(phase)
+  const go = (next: Phase) => {
+    phaseRef.current = next
+    setPhase(next)
+  }
+  /** Only the latest request may move the screen on. */
+  const runSeq = useRef(0)
+  /** Held from the first Enter on a plan until its broadcast settles or the unlock is given up. */
+  const signing = useRef(false)
+  const formScroll = useRef<ScrollBoxRenderable>(null)
   const [log, setLog] = useState<string[]>([])
   const [catalog, setCatalog] = useState<Token[] | null>(null)
   const catalogRequest = useRef<Promise<Token[]> | null>(null)
@@ -145,14 +160,24 @@ export function ActionScreen(props: { action: SugarAction; preset?: SugarParamet
   const fields = visibleFields(allFields, values)
   const at = Math.min(index, fields.length - 1)
   const field = fields[at]
-  const setBusy = app.setBusy
-  useEffect(() => {
-    setBusy(phase.kind === 'broadcast')
-    return () => setBusy(false)
-  }, [setBusy, phase.kind])
+  useFollowRow(formScroll, at)
 
-  const setValue = (name: string, value: string | boolean) => setValues((current) => ({ ...current, [name]: value }))
-  const patch = (next: FormValues) => setValues((current) => ({ ...current, ...next }))
+  const patch = (next: FormValues) => {
+    valuesRef.current = { ...valuesRef.current, ...next }
+    setValues(valuesRef.current)
+  }
+  const setValue = (name: string, value: string | boolean) => patch({ [name]: value })
+  const moveTo = (next: number) => {
+    indexRef.current = next
+    setIndex(next)
+  }
+  const live = () => {
+    const rows = visibleFields(allFields, valuesRef.current)
+    const row = Math.min(indexRef.current, rows.length - 1)
+    return { rows, row, field: rows[row] }
+  }
+  /** A slow picker must not open over a request, a plan, or a broadcast. */
+  const canPick = () => alive.current && phaseRef.current.kind === 'form'
 
   const showTokenPicker = (tokenField: FieldSpec, tokens: Token[]) => {
     app.openDialog((close) => (
@@ -170,7 +195,7 @@ export function ActionScreen(props: { action: SugarAction; preset?: SugarParamet
             onSelect: () => setValue(tokenField.name, token.tokenAddress),
           }
         })}
-        initialFilter={String(values[tokenField.name])}
+        initialFilter={String(valuesRef.current[tokenField.name])}
         empty="No tokens loaded for this chain"
         close={close}
       />
@@ -183,7 +208,7 @@ export function ActionScreen(props: { action: SugarAction; preset?: SugarParamet
     pickerPending.current = true
     app.toast('info', 'Loading tokens', 'The picker will open when the catalog is ready')
     void loadCatalog().then((tokens) => {
-      if (alive.current) showTokenPicker(tokenField, tokens)
+      if (canPick()) showTokenPicker(tokenField, tokens)
     }).catch((cause: unknown) => {
       if (alive.current) app.toast('error', 'Token loading failed', `${formatCliError(cause)}. Press Enter to retry`)
     }).finally(() => { pickerPending.current = false })
@@ -196,7 +221,7 @@ export function ActionScreen(props: { action: SugarAction; preset?: SugarParamet
     pickerPending.current = true
     try {
       const data = await runTuiAction('positions', { chain: app.chain, wallet: app.wallet.address })
-      if (!alive.current) return
+      if (!canPick()) return
       const items: SelectItem[] = (Array.isArray(data) ? data : []).flatMap((entry) => {
         const position = jsonRecord(entry)
         const pool = position ? jsonRecord(position.pool) : undefined
@@ -230,7 +255,7 @@ export function ActionScreen(props: { action: SugarAction; preset?: SugarParamet
     pickerPending.current = true
     try {
       const data = await runTuiAction('pools', { chain: app.chain, ...POOLS_BROWSE_PARAMETERS })
-      if (!alive.current) return
+      if (!canPick()) return
       const items: SelectItem[] = (Array.isArray(data) ? data : []).flatMap((entry) => {
         const pool = jsonRecord(entry)
         if (!pool) return []
@@ -256,17 +281,18 @@ export function ActionScreen(props: { action: SugarAction; preset?: SugarParamet
     }
   }
 
-  const cycleChoice = (step: number) => {
-    if (!field?.choices) return
+  const cycleChoice = (field: FieldSpec, step: number) => {
+    if (!field.choices) return
     const choices = field.choices
-    const current = choices.indexOf(String(values[field.name]))
+    const current = choices.indexOf(String(valuesRef.current[field.name]))
     setValue(field.name, choices[(current + step + choices.length) % choices.length])
   }
 
   const run = async () => {
+    if (phaseRef.current.kind === 'running') return
     let parameters: SugarParameters
     try {
-      parameters = buildParameters(fields, values, app.chain)
+      parameters = buildParameters(live().rows, valuesRef.current, app.chain)
     } catch (cause) {
       return app.toast('error', 'Invalid input', formatCliError(cause))
     }
@@ -276,65 +302,88 @@ export function ActionScreen(props: { action: SugarAction; preset?: SugarParamet
     if (isTx && parameters.wallet === undefined) {
       return app.toast('error', 'No wallet', 'Connect or create a wallet first (Wallet screen)')
     }
-    const rerun = phase.kind === 'result'
-    setPhase({ kind: 'running', label: isTx ? 'Building the transaction plan...' : 'Fetching...' })
+    const rerun = phaseRef.current.kind === 'result'
+    const seq = ++runSeq.current
+    const current = () => alive.current && runSeq.current === seq
+    go({ kind: 'running', label: isTx ? 'Building the transaction plan...' : 'Fetching...' })
     try {
       const result = await runTuiAction(props.action, parameters, { fresh: rerun })
-      if (!alive.current) return
+      if (!current()) return
       if (isSugarTxAction(props.action)) {
         const steps = extractPlanSteps(result)
         if (steps.length === 0) {
-          setPhase({ kind: 'result', data: result, showJson: false })
+          go({ kind: 'result', data: result, showJson: false })
           return
         }
         if (!app.wallet) throw new Error('Wallet disconnected while building the plan')
         const execution = createExecutionPlan({ steps, chainId: Number(parameters.chain), sender: app.wallet.address })
-        setPhase({ kind: 'plan', plan: { result, steps, execution, summary: renderPlanSummary(props.action, result, steps) }, showJson: false })
+        go({ kind: 'plan', plan: { result, steps, execution, summary: renderPlanSummary(props.action, result, steps) }, showJson: false })
       } else {
-        setPhase({ kind: 'result', data: result, showJson: false })
+        go({ kind: 'result', data: result, showJson: false })
       }
     } catch (cause) {
-      if (!alive.current) return
+      if (!current()) return
       app.toast('error', `${title} failed`, formatCliError(cause))
-      setPhase({ kind: 'form' })
+      go({ kind: 'form' })
     }
   }
 
   const broadcast = async (signer: PlanSigner, plan: Plan) => {
-    if (plan.execution.chainId !== app.chain || plan.execution.sender.toLowerCase() !== app.wallet?.address.toLowerCase()) {
+    if (!alive.current || plan.execution.chainId !== app.chain || plan.execution.sender.toLowerCase() !== app.wallet?.address.toLowerCase()) {
       return app.toast('error', 'Plan invalidated', 'Rebuild the plan for the current chain and wallet')
     }
     setLog([])
-    setPhase({ kind: 'broadcast' })
-    const append = (line: string) => { if (alive.current) setLog((lines) => [...lines, line]) }
+    app.setBusy(true)
+    go({ kind: 'broadcast' })
     try {
       const hashes = await sendPlan({ plan: plan.execution, signer, log: append })
-      await clearTuiPrefetch()
-      if (!alive.current) return
+      // The transactions are confirmed; a cache problem must not report them as failed.
+      await clearTuiPrefetch().catch(() => undefined)
       app.toast('success', 'Broadcast complete', `${hashes.length} transaction${hashes.length === 1 ? '' : 's'} confirmed`)
-      setPhase({ kind: 'sent', hashes })
+      go({ kind: 'sent', hashes })
     } catch (cause) {
-      if (!alive.current) return
       app.toast('error', 'Broadcast failed', formatCliError(cause))
-      setPhase({ kind: 'plan', plan, showJson: false })
+      go({ kind: 'plan', plan, showJson: false })
+    } finally {
+      app.setBusy(false)
     }
   }
 
+  const append = (line: string) => {
+    if (alive.current) setLog((lines) => [...lines, ...line.split('\n').map(terminalScalar)])
+  }
+
   const sign = (plan: Plan) => {
-    const external = externalWalletSigner((line) => setLog((lines) => [...lines, line]))
-    if (external) return void broadcast(external, plan)
-    const local = loadLocalWallet()
-    if (!local) return app.toast('error', 'No wallet', 'Connect or create a wallet first (Wallet screen)')
+    if (signing.current) return
+    signing.current = true
+    const release = () => { signing.current = false }
+    let external: PlanSigner | undefined
+    let local: LocalWalletRecord | undefined
+    try {
+      external = externalWalletSigner(append)
+      local = external ? undefined : loadLocalWallet()
+    } catch (cause) {
+      release()
+      return app.toast('error', 'Wallet not readable', formatCliError(cause))
+    }
+    if (external) return void broadcast(external, plan).finally(release)
+    if (!local) {
+      release()
+      return app.toast('error', 'No wallet', 'Connect or create a wallet first (Wallet screen)')
+    }
+    const { address, sealed } = local
     app.openDialog((close) => (
       <PromptDialog
         title="Wallet passphrase"
-        label={`Unlock ${local.address}`}
+        label={`Unlock ${address}`}
         mask
         close={close}
+        onCancel={release}
         onSubmit={(passphrase) => {
           try {
-            void broadcast(localMnemonicSigner(openSecret(local.sealed, passphrase)), plan)
+            void broadcast(localMnemonicSigner(openSecret(sealed, passphrase)), plan).finally(release)
           } catch (cause) {
+            release()
             app.toast('error', 'Unlock failed', formatCliError(cause))
           }
         }}
@@ -343,45 +392,53 @@ export function ActionScreen(props: { action: SugarAction; preset?: SugarParamet
   }
 
   const activate = () => {
+    const { rows, row, field } = live()
     if (field?.kind === 'token') return openTokenPicker(field)
     if (field?.picker === 'position') return void openPositionPicker()
     if (field?.picker === 'pool') return void openPoolPicker(field)
-    if (at < fields.length - 1) return setIndex(at + 1)
+    if (row < rows.length - 1) return moveTo(row + 1)
     return void run()
   }
 
   useKeyboard((key) => {
     if (app.dialogOpen) return
+    const phase = phaseRef.current
     if (phase.kind === 'form') {
+      const { rows, row, field } = live()
       if (key.name === 'escape') return app.pop()
-      if (key.name === 'up' || (key.name === 'tab' && key.shift)) return setIndex(Math.max(0, at - 1))
-      if (key.name === 'down' || (key.name === 'tab' && !key.shift)) return setIndex(Math.min(fields.length - 1, at + 1))
+      if (key.name === 'up' || (key.name === 'tab' && key.shift)) return moveTo(Math.max(0, row - 1))
+      if (key.name === 'down' || (key.name === 'tab' && !key.shift)) return moveTo(Math.min(rows.length - 1, row + 1))
       if (field?.kind === 'boolean' && (key.name === 'space' || key.name === 'left' || key.name === 'right')) {
-        const next = { ...values, [field.name]: values[field.name] !== true }
+        setValue(field.name, valuesRef.current[field.name] !== true)
         // Toggling "More options" inserts rows above it; keep the cursor on the toggle.
-        setIndex(Math.max(0, visibleFields(allFields, next).findIndex((entry) => entry.name === field.name)))
-        return setValues(next)
+        return moveTo(Math.max(0, live().rows.findIndex((entry) => entry.name === field.name)))
       }
       if (field?.kind === 'choice' && (key.name === 'left' || key.name === 'right' || key.name === 'space')) {
-        return cycleChoice(key.name === 'left' ? -1 : 1)
+        return cycleChoice(field, key.name === 'left' ? -1 : 1)
       }
       if (ENTER.has(key.name)) return activate()
       if (key.ctrl && key.name === 'r') return void run()
       return
     }
+    if (phase.kind === 'running') {
+      if (key.name !== 'escape') return
+      runSeq.current += 1
+      return go({ kind: 'form' })
+    }
     if (phase.kind === 'result') {
-      if (key.name === 'escape') return setPhase({ kind: 'form' })
-      if (key.name === 'j') return setPhase({ ...phase, showJson: !phase.showJson })
+      if (key.name === 'escape') return go({ kind: 'form' })
+      if (key.name === 'j') return go({ ...phase, showJson: !phase.showJson })
       if ((key.ctrl && key.name === 'r') || ENTER.has(key.name)) return void run()
       return
     }
     if (phase.kind === 'plan') {
+      if (signing.current) return
       if (phase.showJson) {
-        if (key.name === 'escape' || key.name === 'j') return setPhase({ ...phase, showJson: false })
+        if (key.name === 'escape' || key.name === 'j') return go({ ...phase, showJson: false })
         return
       }
-      if (key.name === 'escape') return setPhase({ kind: 'form' })
-      if (key.name === 'j') return setPhase({ ...phase, showJson: true })
+      if (key.name === 'escape') return go({ kind: 'form' })
+      if (key.name === 'j') return go({ ...phase, showJson: true })
       if (ENTER.has(key.name)) return sign(phase.plan)
       return
     }
@@ -398,20 +455,22 @@ export function ActionScreen(props: { action: SugarAction; preset?: SugarParamet
         { key: 'esc', label: 'back' },
       ]
     : phase.kind === 'result'
-      ? [{ key: '↑↓', label: 'scroll' }, { key: 'j', label: phase.showJson ? 'readable' : 'json' }, { key: 'ctrl+r', label: 'refresh' }, { key: 'esc', label: 'back' }]
+      ? [{ key: '↑↓', label: 'scroll' }, { key: 'j', label: phase.showJson ? 'readable' : 'json' }, { key: 'enter/ctrl+r', label: 'refresh' }, { key: 'esc', label: 'back' }]
       : phase.kind === 'plan'
         ? phase.showJson
           ? [{ key: '↑↓', label: 'scroll' }, { key: 'esc', label: 'back to plan' }]
-          : [{ key: 'enter', label: 'sign & broadcast' }, { key: 'j', label: 'raw plan' }, { key: 'esc', label: 'back' }]
+          : [{ key: '↑↓', label: 'scroll' }, { key: 'enter', label: 'sign & broadcast' }, { key: 'j', label: 'raw plan' }, { key: 'esc', label: 'back' }]
         : phase.kind === 'sent'
           ? [{ key: 'enter', label: 'done' }]
-          : [{ key: '', label: 'working...' }]
+          : phase.kind === 'running'
+            ? [{ key: 'esc', label: 'cancel' }]
+            : [{ key: '', label: 'working...' }]
 
   return (
     <ScreenFrame title={title} hints={hints}>
       {phase.kind === 'form' ? (
         <box flexGrow={1} minHeight={0}>
-          <scrollbox flexGrow={1} minHeight={0}>
+          <scrollbox ref={formScroll} flexGrow={1} minHeight={0}>
             {fields.map((item, position) => (
               <FieldRow
                 key={item.name}
@@ -430,7 +489,7 @@ export function ActionScreen(props: { action: SugarAction; preset?: SugarParamet
         </box>
       ) : phase.kind === 'running' ? (
         <box flexGrow={1} justifyContent="center" alignItems="center">
-          <Spinner label={phase.label} />
+          <Spinner label={phase.label} activity />
         </box>
       ) : phase.kind === 'result' && phase.showJson ? (
         <JsonView data={phase.data} focused={!app.dialogOpen} />
@@ -440,20 +499,24 @@ export function ActionScreen(props: { action: SugarAction; preset?: SugarParamet
         <JsonView data={phase.plan.result} focused={!app.dialogOpen} />
       ) : phase.kind === 'plan' ? (
         <box flexGrow={1} minHeight={0} gap={1}>
-          <box border borderStyle="rounded" borderColor={theme.borderActive} paddingLeft={1} paddingRight={1}>
-            {phase.plan.summary.split('\n').map((line, row) => (
-              <text key={row} fg={row === 0 ? theme.primary : theme.text} attributes={row === 0 ? TextAttributes.BOLD : undefined}>{line}</text>
-            ))}
-          </box>
-          <box paddingLeft={1}>
-            {phase.plan.steps.map((step, row) => (
-              <text key={row} fg={theme.textMuted}>
-                {`${row + 1}. ${step.role === 'approval' ? 'approve' : 'execute'} → `}
-                <span fg={theme.text}>{step.transaction.to}</span>
-              </text>
-            ))}
-          </box>
-          <box paddingLeft={1}>
+          <scrollbox focused={!app.dialogOpen} flexGrow={1} minHeight={0} verticalScrollbarOptions={{ visible: false }}>
+            {/* The background also makes OpenTUI clip the border to the scrollbox. */}
+            <box border borderStyle="rounded" borderColor={theme.borderActive} backgroundColor={theme.backgroundPanel} paddingLeft={1} paddingRight={1}>
+              {phase.plan.summary.split('\n').map((line, row) => (
+                <text key={row} fg={row === 0 ? theme.primary : theme.text} attributes={row === 0 ? TextAttributes.BOLD : undefined}>{line}</text>
+              ))}
+            </box>
+            <box paddingLeft={1} paddingTop={1}>
+              {phase.plan.steps.map((step, row) => (
+                <text key={row} fg={theme.textMuted}>
+                  {`${row + 1}. ${step.role === 'approval' ? 'approve' : 'execute'} → `}
+                  <span fg={theme.text}>{step.transaction.to}</span>
+                  {step.transaction.value > 0n ? ` · sends ${formatEther(step.transaction.value)} ${getChainSettings(app.chain).nativeTokenSymbol}` : ''}
+                </text>
+              ))}
+            </box>
+          </scrollbox>
+          <box paddingLeft={1} flexShrink={0}>
             <text fg={theme.warning}>Signing sends real transactions on chain {app.chain}. Early beta: review every step above.</text>
           </box>
         </box>

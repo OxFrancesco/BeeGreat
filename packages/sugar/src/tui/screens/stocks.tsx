@@ -7,7 +7,7 @@ import { formatUsd, jsonRecord, jsonString } from '../format'
 import { runTuiAction } from '../sugar'
 import { useApp } from '../store'
 import { theme } from '../theme'
-import { ScreenFrame, Spinner } from '../widgets'
+import { ENTER, ScreenFrame, Spinner } from '../widgets'
 import type { SugarParameters } from '../../contracts'
 import type { SugarJson } from '../../types'
 
@@ -64,21 +64,21 @@ export function StocksScreen() {
       { title: 'Holding value, largest first', onSelect: () => { setSort('value'); select(0) } },
     ]} />)
     if (app.chain !== STOCK_CHAIN) {
-      if (key.name === 'return') app.setChain(STOCK_CHAIN)
+      if (ENTER.has(key.name)) app.setChain(STOCK_CHAIN)
       return
     }
-    if (key.name === 'up' || key.name === 'down') {
+    if (['up', 'k', 'down', 'j'].includes(key.name)) {
       if (rows.length === 0) return
-      return select((selectedRef.current + (key.name === 'down' ? 1 : rows.length - 1)) % rows.length)
+      return select((selectedRef.current + (key.name === 'down' || key.name === 'j' ? 1 : rows.length - 1)) % rows.length)
     }
     const row = rows[Math.min(selectedRef.current, rows.length - 1)]
-    if (row && (key.name === 'b' || key.name === 's' || key.name === 'return')) app.push({ name: 'action', action: key.name === 's' ? 'stock_sell' : 'stock_buy', preset: { stock: row.stock.symbol } })
+    if (row && (key.name === 'b' || key.name === 's' || ENTER.has(key.name))) app.push({ name: 'action', action: key.name === 's' ? 'stock_sell' : 'stock_buy', preset: { stock: row.stock.symbol } })
   })
   const active = Math.min(selected, rows.length - 1)
   const current = rows[active]
   const hints = [
     { key: '↑↓', label: 'move' },
-    { key: 'b/s', label: 'buy/sell' },
+    { key: 'b/s', label: 'trade' },
     { key: 'h', label: heldOnly ? 'all stocks' : 'holdings' },
     { key: 'o', label: 'sort' },
     { key: '/', label: 'find' },

@@ -19,11 +19,13 @@ function quoteLines(data: SugarJson): string[] | undefined {
   const from = jsonRecord(quote.from_token)
   const to = jsonRecord(quote.to_token)
   if (!from || !to) return undefined
+  const fromSymbol = jsonString(from.symbol) ?? '?'
+  const toSymbol = jsonString(to.symbol) ?? '?'
   const amountIn = jsonNumber(quote.amount_in_decimal) ?? 0
   const amountOut = jsonNumber(quote.amount_out_decimal) ?? 0
   const lines = [
-    `${formatNumber(amountIn)} ${jsonString(from.symbol)} → ${formatNumber(amountOut)} ${jsonString(to.symbol)}`,
-    `price      1 ${jsonString(from.symbol)} = ${formatNumber(jsonNumber(quote.price) ?? 0)} ${jsonString(to.symbol)}`,
+    `${formatNumber(amountIn)} ${fromSymbol} → ${formatNumber(amountOut)} ${toSymbol}`,
+    `price      1 ${fromSymbol} = ${formatNumber(jsonNumber(quote.price) ?? 0)} ${toSymbol}`,
   ]
   const impact = jsonNumber(quote.price_impact_pct)
   if (impact !== undefined) lines.push(`impact     ${impact.toFixed(3)}%`)
@@ -33,14 +35,14 @@ function quoteLines(data: SugarJson): string[] | undefined {
     lines.push(`value      ${formatUsd(amountIn * fromUsd)} in → ${formatUsd(amountOut * toUsd)} out`)
   }
   const minOut = jsonNumber(quote.min_amount_out_decimal)
-  if (minOut !== undefined) lines.push(`min out    ${formatNumber(minOut)} ${jsonString(to.symbol)} (slippage ${jsonNumber(quote.slippage) ?? '-'})`)
+  if (minOut !== undefined) lines.push(`min out    ${formatNumber(minOut)} ${toSymbol} (slippage ${jsonNumber(quote.slippage) ?? '-'})`)
   const route = Array.isArray(quote.route) ? quote.route : []
   if (route.length > 0) {
     const hops = route.map((hop) => {
       const record = jsonRecord(hop)
       return record ? `${jsonString(record.symbol) ?? '?'} (${jsonString(record.type_label) ?? 'pool'})` : '?'
     })
-    lines.push(`route      ${jsonString(from.symbol)} → ${hops.join(' → ')}`)
+    lines.push(`route      ${fromSymbol} → ${hops.join(' → ')}`)
   } else {
     lines.push('route      direct')
   }
@@ -50,7 +52,7 @@ function quoteLines(data: SugarJson): string[] | undefined {
 function positionLines(data: SugarJson): string[] | undefined {
   if (!Array.isArray(data)) return undefined
   if (data.length === 0) return ['No positions on this chain.']
-  const lines = [`${pad('POOL', 28)} ${pad('ID', 7)} ${pad('AMOUNT0', 10)} ${pad('AMOUNT1', 10)} ${pad('STATE', 8)} EARNED`]
+  const lines = [`${pad('POOL', 26)} ${pad('ID', 7)} ${pad('AMOUNT0', 10)} ${pad('AMOUNT1', 10)} ${pad('STATE', 8)} EARNED`]
   for (const entry of data) {
     const position = jsonRecord(entry)
     const pool = position ? jsonRecord(position.pool) : undefined
@@ -63,7 +65,7 @@ function positionLines(data: SugarJson): string[] | undefined {
     const amount1 = scaledNumber(position.amount_token1, decimals1) + scaledNumber(position.staked_token1, decimals1)
     const emissions = scaledNumber(position.emissions_earned)
     lines.push([
-      pad(jsonString(pool.symbol) ?? '?', 28),
+      pad(jsonString(pool.symbol) ?? '?', 26),
       pad(jsonString(position.id) ?? String(jsonNumber(position.id) ?? '?'), 7),
       pad(formatNumber(amount0), 10),
       pad(formatNumber(amount1), 10),
@@ -102,16 +104,16 @@ function poolLines(data: SugarJson): string[] | undefined {
 function epochLines(data: SugarJson): string[] | undefined {
   if (!Array.isArray(data)) return undefined
   if (data.length === 0) return ['No epochs returned.']
-  const lines = [`${pad('POOL', 26)} ${pad('DATE', 10)} ${pad('VOTES', 10)} ${pad('EMISSIONS', 10)} ${pad('FEES', 9)} INCENTIVES`]
+  const lines = [`${pad('POOL', 22)} ${pad('DATE', 10)} ${pad('VOTES', 9)} ${pad('EMISSIONS', 9)} ${pad('FEES', 9)} INCENTIVES`]
   for (const entry of data) {
     const epoch = jsonRecord(entry)
     if (!epoch) continue
     const pool = jsonRecord(epoch.pool)
     lines.push([
-      pad(jsonString(pool?.symbol) ?? jsonString(epoch.lp) ?? '?', 26),
+      pad(jsonString(pool?.symbol) ?? jsonString(epoch.lp) ?? '?', 22),
       pad(jsonString(epoch.epoch_date)?.slice(0, 10) ?? '-', 10),
-      pad(formatNumber(scaledNumber(epoch.votes)), 10),
-      pad(formatNumber(scaledNumber(epoch.emissions)), 10),
+      pad(formatNumber(scaledNumber(epoch.votes)), 9),
+      pad(formatNumber(scaledNumber(epoch.emissions)), 9),
       pad(formatUsd(jsonNumber(epoch.total_fees) ?? 0), 9),
       formatUsd(jsonNumber(epoch.total_incentives) ?? 0),
     ].join(' '))

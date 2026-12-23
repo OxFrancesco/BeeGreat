@@ -1,25 +1,26 @@
 import { TextAttributes } from '@opentui/core'
 import { useKeyboard } from '@opentui/react'
 import { useEffect, useRef, useState } from 'react'
-import type { Address } from 'viem'
+import { isAddress, type Address } from 'viem'
 import { formatCliError } from '../../cli'
-import { deleteLocalWallet, loadBrowserWalletRecord, loadLocalWallet, loadWalletConnectRecord, parseMnemonic, saveLocalWallet, sealSecret, walletDir } from '../../wallet'
+import { terminalScalar } from '../../send'
+import { deleteLocalWallet, loadBrowserWalletRecord, loadLocalWallet, loadWalletConnectRecord, parseMnemonic, saveLocalWallet, sealSecret, walletDir, type LocalWalletRecord, type WalletConnectRecord } from '../../wallet'
 import { ConfirmDialog, Dialog, PromptDialog } from '../dialogs'
 import { theme } from '../theme'
 import { useApp } from '../store'
-import { ScreenFrame, shortAddress, Spinner } from '../widgets'
+import { ENTER, ScreenFrame, shortAddress, Spinner } from '../widgets'
 
 function MnemonicDialog(props: { mnemonic: string; close: () => void; onConfirm: () => void }) {
   const words = props.mnemonic.split(' ')
   useKeyboard((key) => {
     if (key.name === 'escape') return props.close()
-    if (key.name === 'return' || key.name === 'enter' || key.name === 'linefeed') {
+    if (ENTER.has(key.name)) {
       props.close()
       props.onConfirm()
     }
   })
   return (
-    <Dialog title="Write down your recovery phrase" width={58} hints={[{ key: 'enter', label: 'I wrote it down' }, { key: 'esc', label: 'abort' }]}>
+    <Dialog title="Write down your recovery phrase" width={60} hints={[{ key: 'enter', label: 'I wrote it down' }, { key: 'esc', label: 'abort' }]}>
       <box paddingLeft={1} paddingTop={1}>
         <text fg={theme.warning}>Shown ONCE and never stored in plaintext.</text>
       </box>
@@ -37,12 +38,50 @@ function MnemonicDialog(props: { mnemonic: string; close: () => void; onConfirm:
   )
 }
 
+/**
+ * WalletConnect has no cancel of its own. Leaving closes the relay client, so
+ * the shown QR code stops working; an approval that still gets through is undone.
+ */
+async function pairWalletConnect(log: (line: string) => void, chain: number, signal: AbortSignal): Promise<WalletConnectRecord> {
+  const { connectWalletConnect, disconnectWalletConnect, stopWalletConnect } = await import('../../walletconnect')
+  const pairing = connectWalletConnect(log, chain)
+  const cancelled = new Promise<never>((_, reject) => {
+    const cancel = () => {
+      void pairing.then(disconnectWalletConnect).catch(() => undefined)
+      void stopWalletConnect().catch(() => undefined)
+      reject(new Error('Pairing cancelled'))
+    }
+    if (signal.aborted) cancel()
+    else signal.addEventListener('abort', cancel, { once: true })
+  })
+  return Promise.race([pairing, cancelled])
+}
+
 type Mode = { kind: 'menu' } | { kind: 'connect'; lines: string[] }
+
+type StoredWallets = { local?: LocalWalletRecord; unreadable: boolean; external?: string }
+
+/** Everything on disk (or in the Keychain). A damaged local wallet is reported, so it can be restored or removed. */
+function readStoredWallets(): StoredWallets {
+  const browser = loadBrowserWalletRecord()
+  const wc = loadWalletConnectRecord()
+  const external = browser || wc ? terminalScalar(browser?.peer ?? wc?.peer ?? wc?.address) : undefined
+  try {
+    const local = loadLocalWallet() ?? undefined
+    if (local && !isAddress(local.address, { strict: false })) return { unreadable: true, external }
+    return { local, unreadable: false, external }
+  } catch {
+    return { unreadable: true, external }
+  }
+}
 
 export function WalletScreen() {
   const app = useApp()
   const [mode, setMode] = useState<Mode>({ kind: 'menu' })
   const [selected, setSelected] = useState(0)
+  // Live cursor for batched key events; see BrowseList.
+  const selectedRef = useRef(0)
+  const [stored, setStored] = useState(readStoredWallets)
   const connecting = useRef(false)
   const connectionAbort = useRef<AbortController | undefined>(undefined)
   const refreshWallet = app.refreshWallet
@@ -51,14 +90,22 @@ export function WalletScreen() {
     return () => connectionAbort.current?.abort()
   }, [refreshWallet])
 
-  const local = loadLocalWallet()
-  const wc = loadWalletConnectRecord()
-  const browser = loadBrowserWalletRecord()
+  // Reading the macOS Keychain starts a process, so it happens on changes and never per render.
+  useEffect(() => setStored(readStoredWallets()), [app.wallet])
+  const reload = () => {
+    app.refreshWallet()
+    setStored(readStoredWallets())
+  }
+  const { local, unreadable, external } = stored
 
   const finishSave = (address: Address, mnemonic: string, restored: boolean) => {
     const save = (passphrase: string) => {
-      saveLocalWallet({ version: 1, kind: 'mnemonic', address, sealed: sealSecret(mnemonic, passphrase) })
-      app.refreshWallet()
+      try {
+        saveLocalWallet({ version: 1, kind: 'mnemonic', address, sealed: sealSecret(mnemonic, passphrase) })
+      } catch (cause) {
+        return app.toast('error', 'Wallet not saved', formatCliError(cause))
+      }
+      reload()
       const backend = process.platform === 'darwin' && process.env.SUGAR_WALLET_NO_KEYCHAIN !== '1'
         ? 'macOS Keychain'
         : `encrypted file in ${walletDir()}`
@@ -121,11 +168,11 @@ export function WalletScreen() {
         <MnemonicDialog mnemonic={mnemonic} close={close} onConfirm={() => finishSave(address, mnemonic, false)} />
       ))
     }
-    if (loadLocalWallet()) {
+    if (local || unreadable) {
       app.openDialog((close) => (
         <ConfirmDialog
           title="Overwrite wallet?"
-          message="A local wallet already exists. Overwrite it?"
+          message={unreadable ? 'The stored local wallet cannot be read. Overwrite it?' : 'A local wallet already exists. Overwrite it?'}
           confirmLabel="Overwrite"
           danger
           close={close}
@@ -140,20 +187,20 @@ export function WalletScreen() {
   const connect = async (inBrowser = false) => {
     if (connecting.current) return
     connecting.current = true
-    const controller = inBrowser ? new AbortController() : undefined
+    const controller = new AbortController()
     connectionAbort.current = controller
     setMode({ kind: 'connect', lines: [] })
     const append = (line: string) => setMode((current) => (
-      current.kind === 'connect' ? { kind: 'connect', lines: [...current.lines, ...line.split('\n')] } : current
+      current.kind === 'connect' && !controller.signal.aborted ? { kind: 'connect', lines: [...current.lines, ...line.split('\n')] } : current
     ))
     try {
       const record = inBrowser
-        ? await (await import('../../browser-wallet')).connectBrowserWallet(append, app.chain, controller?.signal)
-        : await (await import('../../walletconnect')).connectWalletConnect(append, app.chain)
-      app.refreshWallet()
+        ? await (await import('../../browser-wallet')).connectBrowserWallet(append, app.chain, controller.signal)
+        : await pairWalletConnect(append, app.chain, controller.signal)
+      reload()
       app.toast('success', 'Wallet connected', `${record.peer ?? 'wallet'}: ${shortAddress(record.address)}`)
     } catch (cause) {
-      if (!controller?.signal.aborted) app.toast('error', 'Connect failed', formatCliError(cause))
+      if (!controller.signal.aborted) app.toast('error', 'Connect failed', formatCliError(cause))
     } finally {
       connecting.current = false
       connectionAbort.current = undefined
@@ -174,27 +221,29 @@ export function WalletScreen() {
             const { disconnectBrowserWallet } = await import('../../browser-wallet')
             disconnectBrowserWallet()
             await disconnectWalletConnect()
-            app.refreshWallet()
+            reload()
             app.toast('info', 'Disconnected', 'External wallet disconnected')
-          })()
+          })().catch((cause: unknown) => app.toast('error', 'Disconnect failed', formatCliError(cause)))
         }}
       />
     ))
   }
 
   const remove = () => {
-    const wallet = loadLocalWallet()
-    if (!wallet) return
     app.openDialog((close) => (
       <ConfirmDialog
         title="Delete local wallet?"
-        message={`Delete the encrypted wallet for ${shortAddress(wallet.address)}? Without the recovery phrase the funds are unrecoverable.`}
+        message={`Delete the ${local ? `encrypted wallet for ${shortAddress(local.address)}` : 'unreadable stored wallet'}? Without the recovery phrase the funds are unrecoverable.`}
         confirmLabel="Delete"
         danger
         close={close}
         onConfirm={() => {
-          deleteLocalWallet()
-          app.refreshWallet()
+          try {
+            deleteLocalWallet()
+          } catch (cause) {
+            return app.toast('error', 'Wallet not deleted', formatCliError(cause))
+          }
+          reload()
           app.toast('info', 'Wallet deleted', 'The local encrypted wallet is gone')
         }}
       />
@@ -206,9 +255,14 @@ export function WalletScreen() {
     { title: 'Connect WalletConnect', description: 'pair a compatible wallet by QR', run: () => void connect() },
     { title: 'Create local wallet', description: 'new recovery phrase, encrypted with a passphrase', run: () => void createWallet(false) },
     { title: 'Restore local wallet', description: 'import an existing recovery phrase', run: () => void createWallet(true) },
-    ...(browser || wc ? [{ title: 'Disconnect wallet', description: browser?.peer ?? wc?.peer ?? wc?.address, run: disconnect }] : []),
-    ...(local ? [{ title: 'Remove local wallet', description: shortAddress(local.address), run: remove }] : []),
+    ...(external !== undefined ? [{ title: 'Disconnect wallet', description: external, run: disconnect }] : []),
+    ...(local || unreadable ? [{ title: 'Remove local wallet', description: local ? shortAddress(local.address) : 'cannot be read', run: remove }] : []),
   ]
+  const move = (step: number) => {
+    const at = Math.min(selectedRef.current, items.length - 1)
+    selectedRef.current = (at + step + items.length) % items.length
+    setSelected(selectedRef.current)
+  }
 
   useKeyboard((key) => {
     if (app.dialogOpen) return
@@ -217,17 +271,17 @@ export function WalletScreen() {
       return app.pop()
     }
     if (mode.kind !== 'menu') return
-    if (key.name === 'up' || key.name === 'k') return setSelected((at) => (at + items.length - 1) % items.length)
-    if (key.name === 'down' || key.name === 'j') return setSelected((at) => (at + 1) % items.length)
-    if (key.name === 'return' || key.name === 'enter' || key.name === 'linefeed') return items[Math.min(selected, items.length - 1)]?.run()
+    if (key.name === 'up' || key.name === 'k') return move(-1)
+    if (key.name === 'down' || key.name === 'j') return move(1)
+    if (ENTER.has(key.name)) return items[Math.min(selectedRef.current, items.length - 1)]?.run()
   })
 
   if (mode.kind === 'connect') {
     return (
-      <ScreenFrame title="Connect a wallet" hints={connectionAbort.current ? [{ key: 'esc', label: 'cancel' }] : [{ key: 'ctrl+c', label: 'quit' }]}>
+      <ScreenFrame title="Connect a wallet" hints={[{ key: '↑↓', label: 'scroll' }, { key: 'esc', label: 'cancel' }]}>
         <box flexGrow={1} minHeight={0} gap={1}>
           <Spinner label="Waiting for wallet approval..." />
-          <scrollbox flexGrow={1} minHeight={0}>
+          <scrollbox focused={!app.dialogOpen} flexGrow={1} minHeight={0}>
             {mode.lines.map((line, index) => (
               <text key={index} fg={theme.text} selectable>{line === '' ? ' ' : line}</text>
             ))}
@@ -260,6 +314,7 @@ export function WalletScreen() {
           ) : (
             <text fg={theme.textMuted}>No wallet configured. Connect one to sign and broadcast plans.</text>
           )}
+          {unreadable ? <text fg={theme.error}>The stored local wallet cannot be read. Restore it from its recovery phrase, or remove it.</text> : null}
         </box>
         <box>
           {items.map((item, index) => {

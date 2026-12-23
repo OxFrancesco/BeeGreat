@@ -1,4 +1,5 @@
 import * as Predicate from 'effect/Predicate'
+import { terminalScalar } from '../send'
 import type { SugarJson } from '../types'
 
 export function formatNumber(value: number, digits = 2): string {
@@ -12,7 +13,7 @@ export function formatNumber(value: number, digits = 2): string {
 }
 
 export function formatUsd(value: number): string {
-  return `$${formatNumber(value)}`
+  return value < 0 ? `-$${formatNumber(-value)}` : `$${formatNumber(value)}`
 }
 
 export function formatPercent(value: number | undefined, digits = 1): string {
@@ -39,8 +40,27 @@ export function weekLabel(ts: number): string {
   return `${date.getUTCMonth() + 1}/${date.getUTCDate()}`
 }
 
+const graphemes = new Intl.Segmenter()
+
+/** Escape control and text-direction characters, then cut to `width` terminal columns. */
+export function fit(text: string, width: number): string {
+  if (/^[ -~]*$/.test(text)) return text.length > width ? `${text.slice(0, width - 1)}…` : text
+  const safe = terminalScalar(text)
+  if (Bun.stringWidth(safe) <= width) return safe
+  let kept = ''
+  let used = 0
+  for (const { segment } of graphemes.segment(safe)) {
+    const cells = Bun.stringWidth(segment)
+    if (used + cells > width - 1) break
+    kept += segment
+    used += cells
+  }
+  return `${kept}…`
+}
+
 export function pad(text: string, width: number): string {
-  return text.length > width ? `${text.slice(0, width - 1)}…` : text.padEnd(width)
+  const fitted = fit(text, width)
+  return fitted + ' '.repeat(Math.max(0, width - Bun.stringWidth(fitted)))
 }
 
 export function jsonRecord(value: SugarJson): Record<string, SugarJson> | undefined {

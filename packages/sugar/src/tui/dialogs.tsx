@@ -2,6 +2,7 @@ import { RGBA, TextAttributes } from '@opentui/core'
 import { useKeyboard, usePaste, useTerminalDimensions } from '@opentui/react'
 import { useMemo, useRef, useState, type ReactNode } from 'react'
 import { fuzzyScore } from '../fuzzy'
+import { fit } from './format'
 import { theme } from './theme'
 import { KeyHints } from './widgets'
 
@@ -61,6 +62,8 @@ function filterSelectItems(items: SelectItem[], filter: string): SelectItem[] {
   return scored.sort((left, right) => left.score - right.score).map((entry) => entry.item)
 }
 
+const SELECT_WIDTH = 64
+
 export function SelectDialog(props: { title: string; items: SelectItem[]; placeholder?: string; initialFilter?: string; empty?: string; close: () => void }) {
   const [filter, setFilter] = useState(props.initialFilter ?? '')
   const filterRef = useRef(filter)
@@ -71,7 +74,10 @@ export function SelectDialog(props: { title: string; items: SelectItem[]; placeh
   const filtered = useMemo(() => filterSelectItems(props.items, filter), [props.items, filter])
   const currentItems = () => filterRef.current === filter ? filtered : filterSelectItems(props.items, filterRef.current)
   const active = Math.min(selected, Math.max(0, filtered.length - 1))
-  const visibleCount = 10
+  const dimensions = useTerminalDimensions()
+  const visibleCount = Math.max(3, Math.min(10, dimensions.height - 14))
+  // Inside the dialog border, its padding, and the row padding.
+  const rowWidth = Math.min(SELECT_WIDTH, dimensions.width - 4) - 6
   const offset = Math.max(0, Math.min(active - visibleCount + 2, filtered.length - visibleCount))
   const visible = filtered.slice(offset, offset + visibleCount)
 
@@ -98,7 +104,7 @@ export function SelectDialog(props: { title: string; items: SelectItem[]; placeh
   })
 
   return (
-    <Dialog title={props.title} hints={[{ key: '↑↓', label: 'move' }, { key: 'enter', label: 'select' }, { key: 'esc', label: 'close' }]}>
+    <Dialog title={fit(props.title, rowWidth)} width={SELECT_WIDTH} hints={[{ key: '↑↓', label: 'move' }, { key: 'enter', label: 'select' }, { key: 'esc', label: 'close' }]}>
       <box height={1} paddingLeft={1} backgroundColor={theme.backgroundElement}>
         <input
           focused
@@ -125,6 +131,9 @@ export function SelectDialog(props: { title: string; items: SelectItem[]; placeh
         ) : (
           visible.map((item, index) => {
             const isActive = offset + index === active
+            const room = rowWidth - (item.hint ? item.hint.length + 1 : 0)
+            const title = fit(item.title, room)
+            const descriptionRoom = room - Bun.stringWidth(title) - 2
             return (
               <box
                 key={item.id ?? item.title}
@@ -136,8 +145,8 @@ export function SelectDialog(props: { title: string; items: SelectItem[]; placeh
                 backgroundColor={isActive ? theme.primary : undefined}
               >
                 <text fg={isActive ? theme.selectedText : theme.text}>
-                  {item.title}
-                  {item.description ? <span fg={isActive ? theme.selectedText : theme.textMuted}>  {item.description}</span> : null}
+                  {title}
+                  {item.description && descriptionRoom > 1 ? <span fg={isActive ? theme.selectedText : theme.textMuted}>  {fit(item.description, descriptionRoom)}</span> : null}
                 </text>
                 {item.hint ? <text fg={isActive ? theme.selectedText : theme.textMuted}>{item.hint}</text> : null}
               </box>
@@ -195,6 +204,13 @@ export function ConfirmDialog(props: {
   )
 }
 
+/**
+ * A pasted secret is one line. Terminals add a line break after copied text
+ * and wrap a recovery phrase over several lines: the first is dropped, the
+ * second becomes a space.
+ */
+const pastedLine = (text: string) => text.replace(/[\r\n]+$/, '').replace(/[\r\n]+/g, ' ')
+
 /** Text prompt; `mask` renders bullets and captures keys manually (passphrases, mnemonics). */
 export function PromptDialog(props: {
   title: string
@@ -206,27 +222,35 @@ export function PromptDialog(props: {
   onCancel?: () => void
 }) {
   const [value, setValue] = useState('')
-  const submit = (submitted: string) => {
-    props.close()
-    props.onSubmit(submitted)
+  // Typing, pasting, and Enter can share one input chunk; the ref is the live
+  // value and `done` keeps a second Enter from submitting twice.
+  const valueRef = useRef('')
+  const done = useRef(false)
+  const edit = (next: string) => {
+    valueRef.current = next
+    setValue(next)
   }
-  const cancel = () => {
+  const finish = (then: () => void) => {
+    if (done.current) return
+    done.current = true
     props.close()
-    props.onCancel?.()
+    then()
   }
+  const submit = () => finish(() => props.onSubmit(valueRef.current))
+  const cancel = () => finish(() => props.onCancel?.())
   useKeyboard((key) => {
     if (key.name === 'escape') return cancel()
-    if (key.name === 'return' || key.name === 'enter' || key.name === 'linefeed') return submit(value)
+    if (key.name === 'return' || key.name === 'enter' || key.name === 'linefeed') return submit()
     if (!props.mask) return
-    if (key.name === 'backspace') return setValue((current) => Array.from(current).slice(0, -1).join(''))
-    if (key.ctrl && key.name === 'u') return setValue('')
+    if (key.name === 'backspace') return edit(Array.from(valueRef.current).slice(0, -1).join(''))
+    if (key.ctrl && key.name === 'u') return edit('')
     if (key.ctrl || key.meta || key.option) return
-    if (key.sequence && Array.from(key.sequence).length === 1 && key.sequence.charCodeAt(0) >= 0x20) {
-      setValue((current) => current + key.sequence)
+    if (key.sequence && Array.from(key.sequence).length === 1 && key.sequence.charCodeAt(0) >= 0x20 && key.sequence !== '\x7f') {
+      edit(valueRef.current + key.sequence)
     }
   })
   usePaste((event) => {
-    if (props.mask) setValue((current) => current + new TextDecoder().decode(event.bytes).replaceAll('\n', ' '))
+    if (props.mask) edit(valueRef.current + pastedLine(new TextDecoder().decode(event.bytes)))
   })
   return (
     <Dialog title={props.title} hints={[{ key: 'enter', label: 'submit' }, { key: 'esc', label: 'cancel' }]}>
@@ -243,7 +267,7 @@ export function PromptDialog(props: {
             focused
             value={value}
             placeholder={props.placeholder}
-            onInput={setValue}
+            onInput={edit}
             backgroundColor={theme.backgroundElement}
             focusedBackgroundColor={theme.backgroundElement}
             textColor={theme.text}

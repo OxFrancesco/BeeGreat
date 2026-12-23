@@ -1,10 +1,32 @@
-import { TextAttributes } from '@opentui/core'
+import { TextAttributes, type ScrollBoxRenderable } from '@opentui/core'
 import { useTerminalDimensions } from '@opentui/react'
-import { Fragment, useEffect, useState } from 'react'
+import { Fragment, useEffect, useState, type RefObject } from 'react'
 import { getChainSettings } from '../config'
+import { terminalScalar } from '../send'
 import { subscribeTuiRpcActivity, tuiRpcReadCount } from './sugar'
 import { theme } from './theme'
 import { useApp, type ToastVariant } from './store'
+
+/** Every name a terminal gives the Enter key (main, numpad, ctrl+j). */
+export const ENTER = new Set(['return', 'enter', 'linefeed'])
+
+/** Keep the active one-line row inside its scrollbox. */
+export function useFollowRow(scroll: RefObject<ScrollBoxRenderable | null>, row: number): void {
+  const height = useTerminalDimensions().height
+  useEffect(() => {
+    const follow = () => {
+      const box = scroll.current
+      if (!box) return
+      const rows = Math.max(1, box.viewport.height)
+      if (row < box.scrollTop) box.scrollTop = row
+      else if (row >= box.scrollTop + rows) box.scrollTop = row - rows + 1
+    }
+    follow()
+    // Rows added in this same render only count after the next layout pass.
+    const timer = setTimeout(follow, 50)
+    return () => clearTimeout(timer)
+  }, [scroll, row, height])
+}
 
 export const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏']
 
@@ -56,6 +78,9 @@ const TOAST_COLORS = {
   error: theme.error,
 } satisfies Record<ToastVariant, string>
 
+/** Error messages can carry text from a contract or a wallet; line breaks stay, other controls do not. */
+const toastText = (text: string) => text.split('\n').map(terminalScalar).join('\n')
+
 export function Toasts() {
   const { toasts } = useApp()
   const dimensions = useTerminalDimensions()
@@ -71,8 +96,8 @@ export function Toasts() {
           paddingLeft={1}
           paddingRight={1}
         >
-          <text fg={TOAST_COLORS[item.variant]} attributes={TextAttributes.BOLD}>{item.title}</text>
-          {item.message ? <text fg={theme.text}>{item.message}</text> : null}
+          <text fg={TOAST_COLORS[item.variant]} attributes={TextAttributes.BOLD}>{toastText(item.title)}</text>
+          {item.message ? <text fg={theme.text}>{toastText(item.message)}</text> : null}
         </box>
       ))}
     </box>
@@ -93,7 +118,7 @@ export function chainLabel(chainId: number): string {
 
 export function StatusBar(props: { hints: { key: string; label: string }[] }) {
   const { chain, wallet } = useApp()
-  const stacked = useTerminalDimensions().width < 110
+  const stacked = useTerminalDimensions().width < 125
   return (
     <box height={stacked ? 2 : 1} flexDirection={stacked ? 'column' : 'row'} justifyContent="space-between" paddingLeft={2} paddingRight={2} flexShrink={0}>
       <KeyHints hints={props.hints} />

@@ -1,17 +1,18 @@
 import type { ScrollBoxRenderable } from '@opentui/core'
-import { useKeyboard } from '@opentui/react'
+import { useKeyboard, useTerminalDimensions } from '@opentui/react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { formatCliError } from '../../cli'
 import type { SugarJson } from '../../types'
 import { SelectDialog, type SelectItem } from '../dialogs'
+import { POOL_IS_CL } from '../fields'
 import { fuzzyScore } from '../../fuzzy'
 import { DITHER_COLORS, renderHBar, renderStackBar } from '../analytics/dither'
 import { DitherLines, Legend } from '../analytics/view'
 import { POOLS_BROWSE_PARAMETERS, subscribeTuiAction } from '../sugar'
-import { formatAge, formatNumber, formatUsd, jsonNumber, jsonRecord, jsonString, pad } from '../format'
+import { fit, formatAge, formatNumber, formatUsd, jsonNumber, jsonRecord, jsonString, pad } from '../format'
 import { theme } from '../theme'
 import { useApp } from '../store'
-import { ScreenFrame, Spinner } from '../widgets'
+import { ENTER, ScreenFrame, Spinner, useFollowRow } from '../widgets'
 
 export type Freshness = { savedAt?: number; stale: boolean; refreshing: boolean; refreshError?: string }
 
@@ -21,6 +22,7 @@ function useAction(action: 'pools' | 'positions' | 'epochs_latest', parameters: 
   const [nonce, setNonce] = useState(0)
   const wallet = app.wallet?.address
   useEffect(() => {
+    if (action === 'positions' && !wallet) return setState({ loading: false, data: [] })
     setState({ loading: true })
     const withWallet = action === 'positions' && wallet ? { ...parameters, wallet } : parameters
     return subscribeTuiAction(action, { chain: app.chain, ...withWallet }, (update) => {
@@ -61,10 +63,22 @@ function FreshnessBanner(props: { freshness?: Freshness }) {
   )
 }
 
-export type BrowseRow = { key: string; line: string; searchText: string; actions?: SelectItem[]; bar?: { value: number; max: number; color?: 'green' | 'blue' | 'purple' } }
+/** Columns left for a row: the screen frame, the row padding, and the scrollbar take six. */
+const useRowWidth = () => useTerminalDimensions().width - 6
+const nameWidth = (row: number, otherColumns: number) => Math.max(12, Math.min(34, row - otherColumns))
+
+export type BrowseRow = { key: string; title: string; line: string; searchText: string; actions?: SelectItem[]; bar?: { value: number; max: number; color?: 'green' | 'blue' | 'purple' } }
 
 /** Cap the mounted rows; opentui culls offscreen boxes but React still pays per element. */
 const MAX_VISIBLE_ROWS = 200
+
+function matchRows(rows: BrowseRow[], filter: string): BrowseRow[] {
+  const scored = rows
+    .map((row, order) => ({ row, order, score: fuzzyScore(filter, row.searchText) }))
+    .filter((entry): entry is { row: BrowseRow; order: number; score: number } => entry.score !== undefined)
+  // Stable: equal fuzzy scores keep the caller's ordering (e.g. TVL rank).
+  return scored.sort((left, right) => left.score - right.score || left.order - right.order).map((entry) => entry.row)
+}
 
 function BrowseList(props: {
   title: string
@@ -87,31 +101,20 @@ function BrowseList(props: {
   // a ref and state only mirrors it for rendering.
   const selectedRef = useRef(0)
   const scrollRef = useRef<ScrollBoxRenderable>(null)
-  const matched = useMemo(() => {
-    const scored = props.rows
-      .map((row, order) => ({ row, order, score: fuzzyScore(filter, row.searchText) }))
-      .filter((entry): entry is { row: BrowseRow; order: number; score: number } => entry.score !== undefined)
-    // Stable: equal fuzzy scores keep the caller's ordering (e.g. TVL rank).
-    return scored.sort((left, right) => left.score - right.score || left.order - right.order).map((entry) => entry.row)
-  }, [props.rows, filter])
+  const filterRef = useRef('')
+  const matched = useMemo(() => matchRows(props.rows, filter), [props.rows, filter])
   const filtered = useMemo(() => matched.slice(0, MAX_VISIBLE_ROWS), [matched])
   const overflow = matched.length - filtered.length
   const active = Math.min(selected, Math.max(0, filtered.length - 1))
 
+  const liveRows = () => filterRef.current === filter ? filtered : matchRows(props.rows, filterRef.current).slice(0, MAX_VISIBLE_ROWS)
   const select = (next: number) => {
-    const clamped = Math.max(0, Math.min(next, filtered.length - 1))
+    const clamped = Math.max(0, Math.min(next, liveRows().length - 1))
     selectedRef.current = clamped
     setSelected(clamped)
   }
 
-  // Keep the active row inside the scrollbox viewport (rows are one line tall).
-  useEffect(() => {
-    const scrollbox = scrollRef.current
-    if (!scrollbox) return
-    const viewportHeight = Math.max(1, scrollbox.viewport.height)
-    if (active < scrollbox.scrollTop) scrollbox.scrollTop = active
-    else if (active >= scrollbox.scrollTop + viewportHeight) scrollbox.scrollTop = active - viewportHeight + 1
-  }, [active])
+  useFollowRow(scrollRef, active)
 
   useKeyboard((key) => {
     if (app.dialogOpen) return
@@ -122,10 +125,11 @@ function BrowseList(props: {
     if (key.name === 'down') return select(selectedRef.current + 1)
     if (key.name === 'pageup') return select(selectedRef.current - 10)
     if (key.name === 'pagedown') return select(selectedRef.current + 10)
-    if (key.name === 'return' || key.name === 'enter' || key.name === 'linefeed') {
-      const row = filtered[Math.min(selectedRef.current, filtered.length - 1)]
+    if (ENTER.has(key.name)) {
+      const rows = liveRows()
+      const row = rows[Math.min(selectedRef.current, rows.length - 1)]
       if (row?.actions?.length) {
-        app.openDialog((close) => <SelectDialog title={row.searchText} items={row.actions!} close={close} />)
+        app.openDialog((close) => <SelectDialog title={row.title} items={row.actions!} close={close} />)
       }
     }
   })
@@ -147,6 +151,7 @@ function BrowseList(props: {
             value={filter}
             placeholder="Type to filter..."
             onInput={(value) => {
+              filterRef.current = value
               setFilter(value)
               select(0)
             }}
@@ -216,6 +221,7 @@ const scaled = (value: SugarJson | undefined, decimals = 18): number => {
 export function PoolsScreen() {
   const app = useApp()
   const { loading, error, data, freshness, reload } = useAction('pools', POOLS_BROWSE_PARAMETERS)
+  const name = nameWidth(useRowWidth(), 43)
   const rows = useMemo<BrowseRow[]>(() => {
     if (!Array.isArray(data)) return []
     const entries = data.flatMap((entry) => {
@@ -225,17 +231,18 @@ export function PoolsScreen() {
       const symbol = jsonString(pool.symbol) ?? lp
       const tvl = jsonNumber(pool.tvl)
       const line = [
-        pad(symbol, 34),
+        pad(symbol, name),
         pad(jsonString(pool.type_label) ?? '', 10),
         pad(tvl === undefined ? '-' : formatUsd(tvl), 12),
-        pool.gauge_alive === true ? '● gauge' : '',
+        pad(pool.gauge_alive === true ? '● gauge' : '', 8),
       ].join(' ')
       const row: BrowseRow = {
         key: lp,
+        title: symbol,
         line,
         searchText: `${symbol} ${jsonString(pool.type_label) ?? ''} ${lp}`,
         actions: [
-          { title: 'Deposit liquidity', description: symbol, onSelect: () => app.push({ name: 'action', action: 'deposit', preset: { pool: lp } }) },
+          { title: 'Deposit liquidity', description: symbol, onSelect: () => app.push({ name: 'action', action: 'deposit', preset: { pool: lp, [POOL_IS_CL]: pool.is_cl === true } }) },
           { title: 'Epoch history', description: 'votes, emissions, fees', onSelect: () => app.push({ name: 'action', action: 'epochs', preset: { lp } }) },
           { title: 'Pool address', description: lp, onSelect: () => app.toast('info', symbol, lp) },
         ],
@@ -248,11 +255,11 @@ export function PoolsScreen() {
       ...entry.row,
       bar: entry.tvl > 0 && maxTvl > 0 ? { value: entry.tvl, max: maxTvl, color: 'blue' as const } : undefined,
     }))
-  }, [data, app])
+  }, [data, app, name])
   return (
     <BrowseList
       title="Pools"
-      header={`${pad('POOL', 34)} ${pad('TYPE', 10)} ${pad('TVL', 12)}`}
+      header={`${pad('POOL', name)} ${pad('TYPE', 10)} ${pad('TVL', 12)}`}
       rows={rows}
       loading={loading}
       error={error}
@@ -267,6 +274,7 @@ export function PoolsScreen() {
 export function PositionsScreen() {
   const app = useApp()
   const { loading, error, data, freshness, reload } = useAction('positions', {})
+  const name = nameWidth(useRowWidth(), 50)
   const rows = useMemo<BrowseRow[]>(() => {
     if (!Array.isArray(data)) return []
     return data.flatMap((entry) => {
@@ -285,16 +293,17 @@ export function PositionsScreen() {
       const amount1 = scaled(position.amount_token1, decimals1) + scaled(position.staked_token1, decimals1)
       const emissions = scaled(position.emissions_earned)
       const line = [
-        pad(symbol, 30),
+        pad(symbol, name),
         pad(id, 8),
-        pad(formatNumber(amount0), 12),
-        pad(formatNumber(amount1), 12),
+        pad(formatNumber(amount0), 10),
+        pad(formatNumber(amount1), 10),
         pad(isStaked ? 'staked' : 'unstaked', 9),
         emissions > 0 ? formatNumber(emissions) : '',
       ].join(' ')
       const preset = { pool: lp, position: id }
       return [{
         key: `${lp}:${id}`,
+        title: `${symbol} #${id}`,
         line,
         searchText: `${symbol} ${id} ${isStaked ? 'staked' : 'unstaked'} ${lp}`,
         actions: [
@@ -303,11 +312,11 @@ export function PositionsScreen() {
           { title: 'Unstake', description: 'leave the gauge', onSelect: () => app.push({ name: 'action', action: 'unstake', preset }) },
           { title: 'Claim emissions', description: 'staked positions', onSelect: () => app.push({ name: 'action', action: 'claim_emissions', preset }) },
           { title: 'Claim fees', description: 'unstaked positions', onSelect: () => app.push({ name: 'action', action: 'claim_fees', preset }) },
-          { title: 'Deposit more', description: symbol, onSelect: () => app.push({ name: 'action', action: 'deposit', preset: { pool: lp } }) },
+          { title: 'Deposit more', description: symbol, onSelect: () => app.push({ name: 'action', action: 'deposit', preset: { pool: lp, [POOL_IS_CL]: pool.is_cl === true } }) },
         ],
       }]
     })
-  }, [data, app])
+  }, [data, app, name])
   const banner = app.wallet ? undefined : (
     <box height={1} flexShrink={0} paddingLeft={1}>
       <text fg={theme.warning}>No wallet connected — positions need one (Wallet screen)</text>
@@ -316,7 +325,7 @@ export function PositionsScreen() {
   return (
     <BrowseList
       title="Positions"
-      header={`${pad('POOL', 30)} ${pad('ID', 8)} ${pad('AMOUNT0', 12)} ${pad('AMOUNT1', 12)} ${pad('STATE', 9)} EARNED`}
+      header={`${pad('POOL', name)} ${pad('ID', 8)} ${pad('AMOUNT0', 10)} ${pad('AMOUNT1', 10)} ${pad('STATE', 9)} EARNED`}
       rows={rows}
       loading={loading}
       error={error}
@@ -328,13 +337,14 @@ export function PositionsScreen() {
   )
 }
 
-const MAX_BANNER_SLICES = 6
 type VoteSlice = { value: number; color: 'green' | 'blue' | 'purple' | 'grey' }
 const voteSliceColor = (index: number): VoteSlice['color'] => (index === 0 ? 'green' : index < 4 ? 'blue' : 'purple')
 
 export function EpochsScreen() {
   const app = useApp()
   const { loading, error, data, freshness, reload } = useAction('epochs_latest', {})
+  const width = useRowWidth()
+  const name = nameWidth(width, 43)
   const rows = useMemo<BrowseRow[]>(() => {
     if (!Array.isArray(data)) return []
     return data
@@ -345,26 +355,27 @@ export function EpochsScreen() {
         const lp = jsonString(epoch.lp) ?? ''
         const symbol = jsonString(pool.symbol) ?? lp
         const line = [
-          pad(symbol, 34),
-          pad(formatNumber(scaled(epoch.votes)), 12),
-          pad(formatNumber(scaled(epoch.emissions)), 12),
-          pad(formatUsd(jsonNumber(epoch.total_fees) ?? 0), 10),
+          pad(symbol, name),
+          pad(formatNumber(scaled(epoch.votes)), 10),
+          pad(formatNumber(scaled(epoch.emissions)), 10),
+          pad(formatUsd(jsonNumber(epoch.total_fees) ?? 0), 9),
           formatUsd(jsonNumber(epoch.total_incentives) ?? 0),
         ].join(' ')
         return [{
           key: lp,
+          title: symbol,
           line,
           searchText: `${symbol} ${lp}`,
           votes: scaled(epoch.votes),
           actions: [
             { title: 'Epoch history', description: symbol, onSelect: () => app.push({ name: 'action', action: 'epochs', preset: { lp } }) },
-            { title: 'Deposit liquidity', description: symbol, onSelect: () => app.push({ name: 'action', action: 'deposit', preset: { pool: lp } }) },
+            { title: 'Deposit liquidity', description: symbol, onSelect: () => app.push({ name: 'action', action: 'deposit', preset: { pool: lp, [POOL_IS_CL]: pool.is_cl === true } }) },
           ],
         }]
       })
       .sort((left, right) => right.votes - left.votes)
       .map(({ votes: _votes, ...row }) => row)
-  }, [data, app])
+  }, [data, app, name])
   const banner = useMemo(() => {
     if (!Array.isArray(data)) return undefined
     // SAFETY: votes arrive as 18-decimal wei strings from the API; scaled() already narrows the shape.
@@ -381,8 +392,10 @@ export function EpochsScreen() {
       .filter((item) => item.votes > 0)
       .sort((left, right) => right.votes - left.votes)
     if (ranked.length === 0) return undefined
-    const top = ranked.slice(0, MAX_BANNER_SLICES)
-    const rest = ranked.slice(MAX_BANNER_SLICES).reduce((sum, item) => sum + item.votes, 0)
+    const top = ranked.slice(0, width < 100 ? 3 : 6)
+    // The legend is one line: a block, two gaps, and the "N more" entry come off each label's share.
+    const labelWidth = Math.floor((width - 12) / top.length) - 4
+    const rest = ranked.slice(top.length).reduce((sum, item) => sum + item.votes, 0)
     const slices: VoteSlice[] = [
       ...top.map((item, index) => ({ value: item.votes, color: voteSliceColor(index) })),
       ...(rest > 0 ? [{ value: rest, color: 'grey' as const }] : []),
@@ -394,18 +407,18 @@ export function EpochsScreen() {
         </box>
         <Legend items={[
           ...top.map((item, index) => ({
-            label: item.symbol.replace(/^CL\d+-/, '').replace(/^(v|s)AMM-/, ''),
+            label: fit(item.symbol.replace(/^CL\d+-/, '').replace(/^(v|s)AMM-/, ''), labelWidth),
             color: DITHER_COLORS[index === 0 ? 'green' : index < 4 ? 'blue' : 'purple'],
           })),
           ...(rest > 0 ? [{ label: `${ranked.length - top.length} more`, color: DITHER_COLORS.grey }] : []),
         ]} />
       </box>
     )
-  }, [data])
+  }, [data, width])
   return (
     <BrowseList
       title="Voting epochs"
-      header={`${pad('POOL', 34)} ${pad('VOTES', 12)} ${pad('EMISSIONS', 12)} ${pad('FEES', 10)} INCENTIVES`}
+      header={`${pad('POOL', name)} ${pad('VOTES', 10)} ${pad('EMISSIONS', 10)} ${pad('FEES', 9)} INCENTIVES`}
       rows={rows}
       loading={loading}
       error={error}

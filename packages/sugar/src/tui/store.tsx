@@ -1,5 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { SugarAction, SugarParameters } from '../contracts'
+import { isAddress } from 'viem'
+import { terminalScalar } from '../send'
 import { getActiveWallet, onWalletChange, type ActiveWallet } from '../wallet'
 import { DEFAULT_CHAIN } from '../cli/flags'
 
@@ -36,10 +38,25 @@ type AppState = {
   setChain: (chain: number) => void
   wallet: ActiveWallet | undefined
   refreshWallet: () => void
-  /** True while transactions are being signed and broadcast; quitting asks twice. */
-  busy: boolean
+  /** True while transactions are being signed and broadcast. Live, so batched keys never see an old value. */
+  isBusy: () => boolean
   setBusy: (busy: boolean) => void
+  /** Leave the TUI; during a broadcast this asks for a second press first. */
   quit: () => void
+}
+
+/** A second quit within this window leaves even while a broadcast is running. */
+const FORCE_QUIT_WINDOW_MS = 3000
+
+/** The active wallet, or none when the stored one cannot be read; WalletScreen explains and repairs that. */
+function readActiveWallet(): ActiveWallet | undefined {
+  try {
+    const wallet = getActiveWallet()
+    if (!wallet || !isAddress(wallet.address, { strict: false })) return undefined
+    return wallet.source !== 'local' && wallet.peer !== undefined ? { ...wallet, peer: terminalScalar(wallet.peer) } : wallet
+  } catch {
+    return undefined
+  }
 }
 
 const AppContext = createContext<AppState | undefined>(undefined)
@@ -55,14 +72,10 @@ export function AppProvider(props: { onQuit: () => void; children: ReactNode }) 
   const [dialogs, setDialogs] = useState<DialogEntry[]>([])
   const [toasts, setToasts] = useState<ToastItem[]>([])
   const [chain, setChain] = useState(DEFAULT_CHAIN)
-  const [busy, setBusy] = useState(false)
-  const [wallet, setWallet] = useState<ActiveWallet | undefined>(() => {
-    try {
-      return getActiveWallet()
-    } catch {
-      return undefined
-    }
-  })
+  const [wallet, setWallet] = useState<ActiveWallet | undefined>(readActiveWallet)
+  const busy = useRef(false)
+  const quitArmedAt = useRef(0)
+  const toastTimers = useRef(new Set<ReturnType<typeof setTimeout>>())
   const nextId = useRef(1)
 
   const push = useCallback((route: Route) => setRoutes((stack) => [...stack, route]), [])
@@ -79,16 +92,29 @@ export function AppProvider(props: { onQuit: () => void; children: ReactNode }) 
   const toast = useCallback((variant: ToastVariant, title: string, message?: string) => {
     const id = nextId.current++
     setToasts((items) => [...items, { id, variant, title, message }])
-    setTimeout(() => setToasts((items) => items.filter((item) => item.id !== id)), 5000)
+    const timer = setTimeout(() => {
+      toastTimers.current.delete(timer)
+      setToasts((items) => items.filter((item) => item.id !== id))
+    }, 5000)
+    toastTimers.current.add(timer)
+  }, [])
+  useEffect(() => () => {
+    for (const timer of toastTimers.current) clearTimeout(timer)
   }, [])
 
-  const refreshWallet = useCallback(() => {
-    try {
-      setWallet(getActiveWallet())
-    } catch {
-      setWallet(undefined)
+  const isBusy = useCallback(() => busy.current, [])
+  const setBusy = useCallback((next: boolean) => { busy.current = next }, [])
+  const onQuit = props.onQuit
+  const quit = useCallback(() => {
+    const now = Date.now()
+    if (busy.current && now - quitArmedAt.current > FORCE_QUIT_WINDOW_MS) {
+      quitArmedAt.current = now
+      return toast('warning', 'Broadcast in progress', 'Press ctrl+c again within 3s to quit anyway')
     }
-  }, [])
+    onQuit()
+  }, [onQuit, toast])
+
+  const refreshWallet = useCallback(() => setWallet(readActiveWallet()), [])
 
   useEffect(() => onWalletChange(refreshWallet), [refreshWallet])
 
@@ -108,10 +134,10 @@ export function AppProvider(props: { onQuit: () => void; children: ReactNode }) 
     setChain,
     wallet,
     refreshWallet,
-    busy,
+    isBusy,
     setBusy,
-    quit: props.onQuit,
-  }), [routes, push, pop, replace, dialogs, openDialog, closeDialog, toasts, toast, chain, wallet, refreshWallet, busy, props.onQuit])
+    quit,
+  }), [routes, push, pop, replace, dialogs, openDialog, closeDialog, toasts, toast, chain, wallet, refreshWallet, isBusy, setBusy, quit])
 
   return <AppContext.Provider value={value}>{props.children}</AppContext.Provider>
 }
